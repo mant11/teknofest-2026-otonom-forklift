@@ -1,0 +1,257 @@
+<?xml version="1.0" ?>
+<sdf version="1.8">
+  <world name="ika_world">
+    <physics name="1ms" type="ignored">
+      <max_step_size>0.001</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+    </physics>
+    <plugin filename="ignition-gazebo-physics-system" name="ignition::gazebo::systems::Physics"/>
+    <plugin filename="ignition-gazebo-user-commands-system" name="ignition::gazebo::systems::UserCommands"/>
+    <plugin filename="ignition-gazebo-scene-broadcaster-system" name="ignition::gazebo::systems::SceneBroadcaster"/>
+    <plugin filename="ignition-gazebo-sensors-system" name="ignition::gazebo::systems::Sensors">
+      <render_engine>ogre2</render_engine>
+    </plugin>
+
+    <light type="directional" name="sun">
+      <cast_shadows>true</cast_shadows>
+      <pose>0 0 10 0 0 0</pose>
+      <diffuse>0.8 0.8 0.8 1</diffuse>
+      <specular>0.2 0.2 0.2 1</specular>
+      <direction>-0.5 0.1 -0.9</direction>
+    </light>
+
+    <model name="ground_plane">
+      <static>true</static>
+      <link name="link">
+        <collision name="collision">
+          <geometry><plane><normal>0 0 1</normal><size>100 100</size></plane></geometry>
+        </collision>
+        <visual name="visual">
+          <geometry><plane><normal>0 0 1</normal><size>100 100</size></plane></geometry>
+          <material><ambient>0.8 0.8 0.8 1</ambient><diffuse>0.8 0.8 0.8 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <model name="ika_arac">
+      <pose>0 0 0.25 0 0 0</pose>
+
+      <link name="chassis">
+        <inertial>
+          <mass>20.0</mass>
+          <inertia><ixx>0.8</ixx><iyy>0.8</iyy><izz>0.8</izz></inertia>
+        </inertial>
+        <visual name="body_visual">
+          <geometry><box><size>1.0 0.6 0.2</size></box></geometry>
+          <material><ambient>0.1 0.4 0.8 1</ambient><diffuse>0.1 0.4 0.8 1</diffuse></material>
+        </visual>
+        <collision name="body_collision">
+          <geometry><box><size>1.0 0.6 0.2</size></box></geometry>
+        </collision>
+        <visual name="mast_left">
+          <pose>0.48 0.22 0.5 0 0 0</pose>
+          <geometry><box><size>0.06 0.06 1.0</size></box></geometry>
+          <material><ambient>0.15 0.15 0.15 1</ambient><diffuse>0.15 0.15 0.15 1</diffuse></material>
+        </visual>
+        <visual name="mast_right">
+          <pose>0.48 -0.22 0.5 0 0 0</pose>
+          <geometry><box><size>0.06 0.06 1.0</size></box></geometry>
+          <material><ambient>0.15 0.15 0.15 1</ambient><diffuse>0.15 0.15 0.15 1</diffuse></material>
+        </visual>
+      </link>
+
+      <!-- YENI: 2D LiDAR Govdesi ve Sensoru -->
+      <link name="lidar_link">
+        <pose>0.25 0 0.25 0 0 0</pose>
+        <inertial>
+          <mass>0.2</mass>
+          <inertia><ixx>0.001</ixx><iyy>0.001</iyy><izz>0.001</izz></inertia>
+        </inertial>
+        <visual name="lidar_visual">
+          <geometry><cylinder><radius>0.05</radius><length>0.06</length></cylinder></geometry>
+          <material><ambient>0.1 0.8 0.3 1</ambient><diffuse>0.1 0.8 0.3 1</diffuse></material>
+        </visual>
+        <sensor name="lidar_sensor" type="gpu_lidar">
+          <topic>/scan</topic>
+          <update_rate>10</update_rate>
+          <visualize>true</visualize>
+          <ray>
+            <scan>
+              <horizontal>
+                <samples>360</samples>
+                <resolution>1</resolution>
+                <min_angle>-3.14159</min_angle>
+                <max_angle>3.14159</max_angle>
+              </horizontal>
+            </scan>
+            <range>
+              <min>0.15</min>
+              <max>12.0</max>
+              <resolution>0.01</resolution>
+            </range>
+          </ray>
+        </sensor>
+      </link>
+
+      <joint name="lidar_joint" type="fixed">
+        <parent>chassis</parent>
+        <child>lidar_link</child>
+      </joint>
+
+      <link name="left_wheel">
+        <pose>-0.25 0.35 -0.05 -1.5707 0 0</pose>
+        <inertial><mass>1.0</mass><inertia><ixx>0.01</ixx><iyy>0.01</iyy><izz>0.01</izz></inertia></inertial>
+        <visual name="visual">
+          <geometry><cylinder><radius>0.2</radius><length>0.1</length></cylinder></geometry>
+          <material><ambient>0.2 0.2 0.2 1</ambient><diffuse>0.2 0.2 0.2 1</diffuse></material>
+        </visual>
+        <collision name="collision"><geometry><cylinder><radius>0.2</radius><length>0.1</length></cylinder></geometry></collision>
+      </link>
+
+      <link name="right_wheel">
+        <pose>-0.25 -0.35 -0.05 -1.5707 0 0</pose>
+        <inertial><mass>1.0</mass><inertia><ixx>0.01</ixx><iyy>0.01</iyy><izz>0.01</izz></inertia></inertial>
+        <visual name="visual">
+          <geometry><cylinder><radius>0.2</radius><length>0.1</length></cylinder></geometry>
+          <material><ambient>0.2 0.2 0.2 1</ambient><diffuse>0.2 0.2 0.2 1</diffuse></material>
+        </visual>
+        <collision name="collision"><geometry><cylinder><radius>0.2</radius><length>0.1</length></cylinder></geometry></collision>
+      </link>
+
+      <link name="caster">
+        <pose>0.35 0 -0.15 0 0 0</pose>
+        <inertial><mass>0.5</mass><inertia><ixx>0.005</ixx><iyy>0.005</iyy><izz>0.005</izz></inertia></inertial>
+        <visual name="visual">
+          <geometry><sphere><radius>0.1</radius></sphere></geometry>
+          <material><ambient>0.3 0.3 0.3 1</ambient><diffuse>0.3 0.3 0.3 1</diffuse></material>
+        </visual>
+        <collision name="collision"><geometry><sphere><radius>0.1</radius></sphere></geometry></collision>
+      </link>
+
+      <link name="fork_link">
+        <pose>0.54 0 -0.12 0 0 0</pose>
+        <inertial>
+          <mass>1.5</mass>
+          <inertia><ixx>0.03</ixx><iyy>0.03</iyy><izz>0.03</izz></inertia>
+        </inertial>
+        <visual name="backrest_visual">
+          <pose>0 0 0.18 0 0 0</pose>
+          <geometry><box><size>0.04 0.50 0.36</size></box></geometry>
+          <material><ambient>0.9 0.5 0.1 1</ambient><diffuse>0.9 0.5 0.1 1</diffuse></material>
+        </visual>
+        <collision name="backrest_collision">
+          <pose>0 0 0.18 0 0 0</pose>
+          <geometry><box><size>0.04 0.50 0.36</size></box></geometry>
+        </collision>
+        <visual name="left_prong_visual">
+          <pose>0.32 0.16 0.02 0 0 0</pose>
+          <geometry><box><size>0.60 0.08 0.03</size></box></geometry>
+          <material><ambient>0.9 0.5 0.1 1</ambient><diffuse>0.9 0.5 0.1 1</diffuse></material>
+        </visual>
+        <collision name="left_prong_collision">
+          <pose>0.32 0.16 0.02 0 0 0</pose>
+          <geometry><box><size>0.60 0.08 0.03</size></box></geometry>
+        </collision>
+        <visual name="right_prong_visual">
+          <pose>0.32 -0.16 0.02 0 0 0</pose>
+          <geometry><box><size>0.60 0.08 0.03</size></box></geometry>
+          <material><ambient>0.9 0.5 0.1 1</ambient><diffuse>0.9 0.5 0.1 1</diffuse></material>
+        </visual>
+        <collision name="right_prong_collision">
+          <pose>0.32 -0.16 0.02 0 0 0</pose>
+          <geometry><box><size>0.60 0.08 0.03</size></box></geometry>
+        </collision>
+      </link>
+
+      <joint name="left_wheel_joint" type="revolute">
+        <parent>chassis</parent><child>left_wheel</child>
+        <axis><xyz expressed_in="__model__">0 1 0</xyz></axis>
+      </joint>
+
+      <joint name="right_wheel_joint" type="revolute">
+        <parent>chassis</parent><child>right_wheel</child>
+        <axis><xyz expressed_in="__model__">0 1 0</xyz></axis>
+      </joint>
+
+      <joint name="caster_joint" type="ball">
+        <parent>chassis</parent><child>caster</child>
+      </joint>
+
+      <joint name="fork_joint" type="prismatic">
+        <parent>chassis</parent>
+        <child>fork_link</child>
+        <axis>
+          <xyz expressed_in="__model__">0 0 1</xyz>
+          <limit>
+            <lower>0.0</lower>
+            <upper>0.8</upper>
+            <effort>1000</effort>
+            <velocity>0.5</velocity>
+          </limit>
+        </axis>
+      </joint>
+
+      <plugin filename="ignition-gazebo-diff-drive-system" name="ignition::gazebo::systems::DiffDrive">
+        <left_joint>left_wheel_joint</left_joint>
+        <right_joint>right_wheel_joint</right_joint>
+        <wheel_separation>0.7</wheel_separation>
+        <wheel_radius>0.2</wheel_radius>
+        <topic>/cmd_vel</topic>
+      </plugin>
+
+      <plugin filename="ignition-gazebo-joint-position-controller-system" name="ignition::gazebo::systems::JointPositionController">
+        <joint_name>fork_joint</joint_name>
+        <topic>/fork_cmd</topic>
+        <p_gain>200</p_gain>
+        <i_gain>1.0</i_gain>
+        <d_gain>20</d_gain>
+      </plugin>
+    </model>
+
+    <model name="palet">
+      <pose>2.2 0 0 0 0 0</pose>
+      <link name="palet_link">
+        <inertial>
+          <mass>2.0</mass>
+          <inertia><ixx>0.08</ixx><iyy>0.08</iyy><izz>0.08</izz></inertia>
+        </inertial>
+        <visual name="leg_left_v">
+          <pose>0 0.32 0.11 0 0 0</pose>
+          <geometry><box><size>0.60 0.06 0.22</size></box></geometry>
+          <material><ambient>0.55 0.35 0.15 1</ambient><diffuse>0.55 0.35 0.15 1</diffuse></material>
+        </visual>
+        <collision name="leg_left_c">
+          <pose>0 0.32 0.11 0 0 0</pose>
+          <geometry><box><size>0.60 0.06 0.22</size></box></geometry>
+        </collision>
+        <visual name="leg_right_v">
+          <pose>0 -0.32 0.11 0 0 0</pose>
+          <geometry><box><size>0.60 0.06 0.22</size></box></geometry>
+          <material><ambient>0.55 0.35 0.15 1</ambient><diffuse>0.55 0.35 0.15 1</diffuse></material>
+        </visual>
+        <collision name="leg_right_c">
+          <pose>0 -0.32 0.11 0 0 0</pose>
+          <geometry><box><size>0.60 0.06 0.22</size></box></geometry>
+        </collision>
+        <visual name="top_deck_v">
+          <pose>0 0 0.24 0 0 0</pose>
+          <geometry><box><size>0.60 0.70 0.04</size></box></geometry>
+          <material><ambient>0.65 0.45 0.20 1</ambient><diffuse>0.65 0.45 0.20 1</diffuse></material>
+        </visual>
+        <collision name="top_deck_c">
+          <pose>0 0 0.24 0 0 0</pose>
+          <geometry><box><size>0.60 0.70 0.04</size></box></geometry>
+        </collision>
+        <visual name="cargo_v">
+          <pose>0 0 0.46 0 0 0</pose>
+          <geometry><box><size>0.45 0.45 0.40</size></box></geometry>
+          <material><ambient>0.2 0.7 0.3 1</ambient><diffuse>0.2 0.7 0.3 1</diffuse></material>
+        </visual>
+        <collision name="cargo_c">
+          <pose>0 0 0.46 0 0 0</pose>
+          <geometry><box><size>0.45 0.45 0.40</size></box></geometry>
+        </collision>
+      </link>
+    </model>
+  </world>
+</sdf>
