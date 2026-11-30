@@ -1,0 +1,59 @@
+# =============================================================================
+# ROS 2 Humble / Colcon Derleme ve Günlük Klasörleri (KESİNLİKLE HARİÇ TUTULUR)
+# =============================================================================
+build/
+install/
+log/
+.colcon_install_layout
+COLCON_IGNORE
+
+# =============================================================================
+# Python / C++ / CMake Geçici ve Derleme Çıktıları
+# =============================================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+*.so
+*.a
+*.o
+*.obj
+*.out
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+Makefile
+compile_commands.json
+CTestTestfile.cmake
+
+# =============================================================================
+# ROS 2 Bag Kayıtları ve Geçici SLAM Harita Çıktıları
+# =============================================================================
+*.db3
+*.mcap
+rosbag2_*/
+*.pgm
+
+# =============================================================================
+# Dokümantasyon, Sunum PDF'leri ve Diyagram Görselleri (HER ZAMAN DAHİL EDİLİR)
+# =============================================================================
+!docs/
+!docs/**
+!docs/sunumlar/*.pdf
+!docs/donanim/*.pdf
+!docs/diyagramlar/*.png
+!docs/diyagramlar/*.svg
+
+# =============================================================================
+# IDE, Editör ve İşletim Sistemi Geçici Dosyaları
+# =============================================================================
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini

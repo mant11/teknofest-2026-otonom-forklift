@@ -1,0 +1,321 @@
+<?xml version="1.0" ?>
+<sdf version="1.8">
+  <world name="teknofest_factory">
+
+    <physics name="1ms" type="ignored">
+      <max_step_size>0.002</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+    </physics>
+
+    <plugin filename="ignition-gazebo-physics-system" name="ignition::gazebo::systems::Physics"/>
+    <plugin filename="ignition-gazebo-user-commands-system" name="ignition::gazebo::systems::UserCommands"/>
+    <plugin filename="ignition-gazebo-scene-broadcaster-system" name="ignition::gazebo::systems::SceneBroadcaster"/>
+    <plugin filename="ignition-gazebo-sensors-system" name="ignition::gazebo::systems::Sensors">
+      <render_engine>ogre2</render_engine>
+    </plugin>
+    <plugin filename="ignition-gazebo-imu-system" name="ignition::gazebo::systems::Imu"/>
+
+    <light type="directional" name="sun">
+      <cast_shadows>true</cast_shadows>
+      <pose>0 0 10 0 0 0</pose>
+      <diffuse>0.85 0.85 0.85 1</diffuse>
+      <specular>0.2 0.2 0.2 1</specular>
+      <direction>-0.3 0.1 -0.9</direction>
+    </light>
+
+    <!-- =================================================================== -->
+    <!-- ZEMİN VE FABRİKA DUVARLARI (Şekil-1, Şekil-4, Şekil-5 Topolojisi)   -->
+    <!-- =================================================================== -->
+    <model name="factory_arena">
+      <static>true</static>
+      <link name="arena_link">
+        <!-- Ana Fabrika Zemini (14m x 9m) -->
+        <collision name="floor_col">
+          <pose>0 0 -0.05 0 0 0</pose>
+          <geometry><box><size>14.0 9.0 0.1</size></box></geometry>
+        </collision>
+        <visual name="floor_vis">
+          <pose>0 0 -0.05 0 0 0</pose>
+          <geometry><box><size>14.0 9.0 0.1</size></box></geometry>
+          <material>
+            <ambient>0.72 0.72 0.70 1</ambient>
+            <diffuse>0.72 0.72 0.70 1</diffuse>
+          </material>
+        </visual>
+
+        <!-- Dış Çevre Duvarları -->
+        <collision name="wall_north_col">
+          <pose>0 4.5 0.6 0 0 0</pose>
+          <geometry><box><size>14.2 0.2 1.2</size></box></geometry>
+        </collision>
+        <visual name="wall_north_vis">
+          <pose>0 4.5 0.6 0 0 0</pose>
+          <geometry><box><size>14.2 0.2 1.2</size></box></geometry>
+          <material><ambient>0.5 0.5 0.52 1</ambient><diffuse>0.5 0.5 0.52 1</diffuse></material>
+        </visual>
+
+        <collision name="wall_south_col">
+          <pose>0 -4.5 0.6 0 0 0</pose>
+          <geometry><box><size>14.2 0.2 1.2</size></box></geometry>
+        </collision>
+        <visual name="wall_south_vis">
+          <pose>0 -4.5 0.6 0 0 0</pose>
+          <geometry><box><size>14.2 0.2 1.2</size></box></geometry>
+          <material><ambient>0.5 0.5 0.52 1</ambient><diffuse>0.5 0.5 0.52 1</diffuse></material>
+        </visual>
+
+        <collision name="wall_west_col">
+          <pose>-7.0 0 0.6 0 0 0</pose>
+          <geometry><box><size>0.2 9.0 1.2</size></box></geometry>
+        </collision>
+        <visual name="wall_west_vis">
+          <pose>-7.0 0 0.6 0 0 0</pose>
+          <geometry><box><size>0.2 9.0 1.2</size></box></geometry>
+          <material><ambient>0.5 0.5 0.52 1</ambient><diffuse>0.5 0.5 0.52 1</diffuse></material>
+        </visual>
+
+        <collision name="wall_east_col">
+          <pose>7.0 0 0.6 0 0 0</pose>
+          <geometry><box><size>0.2 9.0 1.2</size></box></geometry>
+        </collision>
+        <visual name="wall_east_vis">
+          <pose>7.0 0 0.6 0 0 0</pose>
+          <geometry><box><size>0.2 9.0 1.2</size></box></geometry>
+          <material><ambient>0.5 0.5 0.52 1</ambient><diffuse>0.5 0.5 0.52 1</diffuse></material>
+        </visual>
+
+        <!-- Orta Bölme Duvarı ve Kapı Koridoru (Kapı Açıklığı: Y = -1.8 .. -0.2) -->
+        <collision name="mid_wall_upper_col">
+          <pose>0 2.15 0.6 0 0 0</pose>
+          <geometry><box><size>0.3 4.7 1.2</size></box></geometry>
+        </collision>
+        <visual name="mid_wall_upper_vis">
+          <pose>0 2.15 0.6 0 0 0</pose>
+          <geometry><box><size>0.3 4.7 1.2</size></box></geometry>
+          <material><ambient>0.45 0.45 0.48 1</ambient><diffuse>0.45 0.45 0.48 1</diffuse></material>
+        </visual>
+
+        <collision name="mid_wall_lower_col">
+          <pose>0 -3.15 0.6 0 0 0</pose>
+          <geometry><box><size>0.3 2.7 1.2</size></box></geometry>
+        </collision>
+        <visual name="mid_wall_lower_vis">
+          <pose>0 -3.15 0.6 0 0 0</pose>
+          <geometry><box><size>0.3 2.7 1.2</size></box></geometry>
+          <material><ambient>0.45 0.45 0.48 1</ambient><diffuse>0.45 0.45 0.48 1</diffuse></material>
+        </visual>
+
+        <!-- Başlangıç Alanı İşaretlemesi (-5.2, -3.0) -->
+        <visual name="start_zone_vis">
+          <pose>-5.2 -3.0 0.002 0 0 0</pose>
+          <geometry><box><size>1.4 1.8 0.002</size></box></geometry>
+          <material><ambient>0.9 0.55 0.1 1</ambient><diffuse>0.9 0.55 0.1 1</diffuse></material>
+        </visual>
+
+        <!-- Otomatik Şarj İstasyonu Alanı (-6.2, -3.0) -->
+        <visual name="charger_zone_vis">
+          <pose>-6.2 -3.0 0.003 0 0 0</pose>
+          <geometry><box><size>0.6 0.8 0.003</size></box></geometry>
+          <material><ambient>0.1 0.8 0.2 1</ambient><diffuse>0.1 0.8 0.2 1</diffuse></material>
+        </visual>
+
+        <!-- =============================================================== -->
+        <!-- 1.5 METRE RENKLİ ŞERİTLER (Madde 3.1.1-4: Yük Alma & Bırakma)   -->
+        <!-- q2/q3/q4 (y=1.00) -> A1/A2/A3 robot duruş (y=2.50): Tam 1.50 m!  -->
+        <!-- q9/q8/q7 (x=3.70) -> B1/B2/B3 robot duruş (x=5.20): Tam 1.50 m!  -->
+        <!-- =============================================================== -->
+        <visual name="line_A1_vis">
+          <pose>-5.2 1.75 0.003 0 0 0</pose>
+          <geometry><box><size>0.08 1.50 0.002</size></box></geometry>
+          <material><ambient>0.0 0.75 1.0 1</ambient><diffuse>0.0 0.75 1.0 1</diffuse></material>
+        </visual>
+        <visual name="line_A2_vis">
+          <pose>-3.6 1.75 0.003 0 0 0</pose>
+          <geometry><box><size>0.08 1.50 0.002</size></box></geometry>
+          <material><ambient>0.0 0.75 1.0 1</ambient><diffuse>0.0 0.75 1.0 1</diffuse></material>
+        </visual>
+        <visual name="line_A3_vis">
+          <pose>-2.0 1.75 0.003 0 0 0</pose>
+          <geometry><box><size>0.08 1.50 0.002</size></box></geometry>
+          <material><ambient>0.0 0.75 1.0 1</ambient><diffuse>0.0 0.75 1.0 1</diffuse></material>
+        </visual>
+
+        <visual name="line_B1_vis">
+          <pose>4.45 2.2 0.003 0 0 0</pose>
+          <geometry><box><size>1.50 0.08 0.002</size></box></geometry>
+          <material><ambient>0.0 0.75 1.0 1</ambient><diffuse>0.0 0.75 1.0 1</diffuse></material>
+        </visual>
+        <visual name="line_B2_vis">
+          <pose>4.45 -1.0 0.003 0 0 0</pose>
+          <geometry><box><size>1.50 0.08 0.002</size></box></geometry>
+          <material><ambient>0.0 0.75 1.0 1</ambient><diffuse>0.0 0.75 1.0 1</diffuse></material>
+        </visual>
+        <visual name="line_B3_vis">
+          <pose>4.45 -3.2 0.003 0 0 0</pose>
+          <geometry><box><size>1.50 0.08 0.002</size></box></geometry>
+          <material><ambient>0.0 0.75 1.0 1</ambient><diffuse>0.0 0.75 1.0 1</diffuse></material>
+        </visual>
+
+        <!-- Bırakma Alanları B1, B2, B3 Palet Teslim Çerçeveleri
+             (base_link x=5.20'de durduğunda çatal merkezi x = 5.20 + 0.75 = 5.95 m'dedir) -->
+        <visual name="zone_B1_vis">
+          <pose>5.95 2.2 0.002 0 0 0</pose>
+          <geometry><box><size>0.75 0.75 0.002</size></box></geometry>
+          <material><ambient>0.2 0.7 0.3 1</ambient><diffuse>0.2 0.7 0.3 1</diffuse></material>
+        </visual>
+        <visual name="zone_B2_vis">
+          <pose>5.95 -1.0 0.002 0 0 0</pose>
+          <geometry><box><size>0.75 0.75 0.002</size></box></geometry>
+          <material><ambient>0.2 0.7 0.3 1</ambient><diffuse>0.2 0.7 0.3 1</diffuse></material>
+        </visual>
+        <visual name="zone_B3_vis">
+          <pose>5.95 -3.2 0.002 0 0 0</pose>
+          <geometry><box><size>0.75 0.75 0.002</size></box></geometry>
+          <material><ambient>0.2 0.7 0.3 1</ambient><diffuse>0.2 0.7 0.3 1</diffuse></material>
+        </visual>
+
+        <!-- =============================================================== -->
+        <!-- QR KOD YER İŞARETÇİLERİ (q1 .. q9 - Şekil-1 Konumları)          -->
+        <!-- =============================================================== -->
+        <visual name="qr_q1"><pose>-5.2 -2.0 0.004 0 0 0</pose><geometry><box><size>0.18 0.18 0.002</size></box></geometry><material><ambient>0.05 0.05 0.05 1</ambient><diffuse>0.05 0.05 0.05 1</diffuse></material></visual>
+        <visual name="qr_q2"><pose>-5.2 1.0 0.004 0 0 0</pose><geometry><box><size>0.18 0.18 0.002</size></box></geometry><material><ambient>0.05 0.05 0.05 1</ambient><diffuse>0.05 0.05 0.05 1</diffuse></material></visual>
+        <visual name="qr_q3"><pose>-3.6 1.0 0.004 0 0 0</pose><geometry><box><size>0.18 0.18 0.002</size></box></geometry><material><ambient>0.05 0.05 0.05 1</ambient><diffuse>0.05 0.05 0.05 1</diffuse></material></visual>
+        <visual name="qr_q4"><pose>-2.0 1.0 0.004 0 0 0</pose><geometry><box><size>0.18 0.18 0.002</size></box></geometry><material><ambient>0.05 0.05 0.05 1</ambient><diffuse>0.05 0.05 0.05 1</diffuse></material></visual>
+        <visual name="qr_q5"><pose>-0.85 -1.0 0.004 0 0 0</pose><geometry><box><size>0.18 0.18 0.002</size></box></geometry><material><ambient>0.05 0.05 0.05 1</ambient><diffuse>0.05 0.05 0.05 1</diffuse></material></visual>
+        <visual name="qr_q6"><pose>0.85 -1.0 0.004 0 0 0</pose><geometry><box><size>0.18 0.18 0.002</size></box></geometry><material><ambient>0.05 0.05 0.05 1</ambient><diffuse>0.05 0.05 0.05 1</diffuse></material></visual>
+        <visual name="qr_q7"><pose>3.7 -3.2 0.004 0 0 0</pose><geometry><box><size>0.18 0.18 0.002</size></box></geometry><material><ambient>0.05 0.05 0.05 1</ambient><diffuse>0.05 0.05 0.05 1</diffuse></material></visual>
+        <visual name="qr_q8"><pose>3.7 -1.0 0.004 0 0 0</pose><geometry><box><size>0.18 0.18 0.002</size></box></geometry><material><ambient>0.05 0.05 0.05 1</ambient><diffuse>0.05 0.05 0.05 1</diffuse></material></visual>
+        <visual name="qr_q9"><pose>3.7 2.2 0.004 0 0 0</pose><geometry><box><size>0.18 0.18 0.002</size></box></geometry><material><ambient>0.05 0.05 0.05 1</ambient><diffuse>0.05 0.05 0.05 1</diffuse></material></visual>
+      </link>
+    </model>
+
+    <!-- =================================================================== -->
+    <!-- FABRİKA OTOMASYON SİSTEMİ (PLC) KONTROLLÜ KAPI (Madde 3.1.1-9)      -->
+    <!-- =================================================================== -->
+    <model name="plc_controlled_door">
+      <pose>0.0 -1.0 0.0 0 0 0</pose>
+      <link name="door_frame_link">
+        <inertial>
+          <mass>100.0</mass>
+          <inertia><ixx>10</ixx><iyy>10</iyy><izz>10</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia>
+        </inertial>
+      </link>
+      <joint name="frame_world_joint" type="fixed">
+        <parent>world</parent>
+        <child>door_frame_link</child>
+      </joint>
+
+      <link name="door_panel_link">
+        <pose>0 0 0.55 0 0 0</pose>
+        <inertial>
+          <mass>10.0</mass>
+          <inertia><ixx>2.0</ixx><iyy>2.0</iyy><izz>2.0</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia>
+        </inertial>
+        <collision name="door_col">
+          <geometry><box><size>0.12 1.60 1.10</size></box></geometry>
+        </collision>
+        <visual name="door_vis">
+          <geometry><box><size>0.12 1.60 1.10</size></box></geometry>
+          <material>
+            <ambient>0.85 0.15 0.15 1</ambient>
+            <diffuse>0.85 0.15 0.15 1</diffuse>
+          </material>
+        </visual>
+      </link>
+
+      <joint name="door_slide_joint" type="prismatic">
+        <parent>door_frame_link</parent>
+        <child>door_panel_link</child>
+        <axis>
+          <xyz>0 1 0</xyz>
+          <limit>
+            <lower>0.0</lower>
+            <upper>1.65</upper>
+            <effort>500.0</effort>
+            <velocity>1.2</velocity>
+          </limit>
+          <dynamics><damping>25.0</damping></dynamics>
+        </axis>
+      </joint>
+
+      <plugin filename="ignition-gazebo-joint-position-controller-system"
+              name="ignition::gazebo::systems::JointPositionController">
+        <joint_name>door_slide_joint</joint_name>
+        <topic>/plc_door/cmd_pos</topic>
+        <p_gain>250.0</p_gain>
+        <i_gain>5.0</i_gain>
+        <d_gain>40.0</d_gain>
+        <initial_position>0.0</initial_position>
+      </plugin>
+    </model>
+
+    <!-- =================================================================== -->
+    <!-- ŞEKİL-2 ÖLÇÜLERİNDE PALET VE YÜK MODELLERİ (A1, A2, A3 Noktalarında)-->
+    <!-- Robot A1/A2/A3'te y_base = 2.50 m'de durduğunda (q2..q4'ten 1.50 m  -->
+    <!-- ileride), çatal merkezi y_fork = 2.50 + 0.75 = 3.25 m'ye tam oturur.-->
+    <!-- =================================================================== -->
+    <model name="pallet_A1">
+      <pose>-5.2 3.25 0.0 0 0 -1.570796</pose>
+      <link name="pallet_link">
+        <inertial>
+          <pose>0 0 0.22 0 0 0</pose>
+          <mass>4.5</mass>
+          <inertia><ixx>0.18</ixx><iyy>0.18</iyy><izz>0.20</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia>
+        </inertial>
+        <collision name="leg_left_col"><pose>0 -0.30 0.0425 0 0 0</pose><geometry><box><size>0.60 0.10 0.085</size></box></geometry><surface><friction><ode><mu>2.5</mu><mu2>2.5</mu2></ode></friction></surface></collision>
+        <visual name="leg_left_vis"><pose>0 -0.30 0.0425 0 0 0</pose><geometry><box><size>0.60 0.10 0.085</size></box></geometry><material><ambient>0.55 0.38 0.20 1</ambient><diffuse>0.55 0.38 0.20 1</diffuse></material></visual>
+        <collision name="leg_mid_col"><pose>0 0.0 0.0425 0 0 0</pose><geometry><box><size>0.60 0.10 0.085</size></box></geometry><surface><friction><ode><mu>2.5</mu><mu2>2.5</mu2></ode></friction></surface></collision>
+        <visual name="leg_mid_vis"><pose>0 0.0 0.0425 0 0 0</pose><geometry><box><size>0.60 0.10 0.085</size></box></geometry><material><ambient>0.55 0.38 0.20 1</ambient><diffuse>0.55 0.38 0.20 1</diffuse></material></visual>
+        <collision name="leg_right_col"><pose>0 0.30 0.0425 0 0 0</pose><geometry><box><size>0.60 0.10 0.085</size></box></geometry><surface><friction><ode><mu>2.5</mu><mu2>2.5</mu2></ode></friction></surface></collision>
+        <visual name="leg_right_vis"><pose>0 0.30 0.0425 0 0 0</pose><geometry><box><size>0.60 0.10 0.085</size></box></geometry><material><ambient>0.55 0.38 0.20 1</ambient><diffuse>0.55 0.38 0.20 1</diffuse></material></visual>
+        <collision name="deck_col"><pose>0 0 0.0975 0 0 0</pose><geometry><box><size>0.60 0.70 0.025</size></box></geometry><surface><friction><ode><mu>2.5</mu><mu2>2.5</mu2></ode></friction></surface></collision>
+        <visual name="deck_vis"><pose>0 0 0.0975 0 0 0</pose><geometry><box><size>0.60 0.70 0.025</size></box></geometry><material><ambient>0.62 0.44 0.24 1</ambient><diffuse>0.62 0.44 0.24 1</diffuse></material></visual>
+        <collision name="box_col"><pose>0 0 0.29 0 0 0</pose><geometry><box><size>0.42 0.50 0.36</size></box></geometry></collision>
+        <visual name="box_vis"><pose>0 0 0.29 0 0 0</pose><geometry><box><size>0.42 0.50 0.36</size></box></geometry><material><ambient>0.25 0.45 0.75 1</ambient><diffuse>0.25 0.45 0.75 1</diffuse></material></visual>
+      </link>
+    </model>
+
+    <model name="pallet_A2">
+      <pose>-3.6 3.25 0.0 0 0 -1.570796</pose>
+      <link name="pallet_link">
+        <inertial>
+          <pose>0 0 0.22 0 0 0</pose>
+          <mass>4.5</mass>
+          <inertia><ixx>0.18</ixx><iyy>0.18</iyy><izz>0.20</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia>
+        </inertial>
+        <collision name="leg_left_col"><pose>0 -0.30 0.0425 0 0 0</pose><geometry><box><size>0.60 0.10 0.085</size></box></geometry><surface><friction><ode><mu>2.5</mu><mu2>2.5</mu2></ode></friction></surface></collision>
+        <visual name="leg_left_vis"><pose>0 -0.30 0.0425 0 0 0</pose><geometry><box><size>0.60 0.10 0.085</size></box></geometry><material><ambient>0.55 0.38 0.20 1</ambient><diffuse>0.55 0.38 0.20 1</diffuse></material></visual>
+        <collision name="leg_mid_col"><pose>0 0.0 0.0425 0 0 0</pose><geometry><box><size>0.60 0.10 0.085</size></box></geometry><surface><friction><ode><mu>2.5</mu><mu2>2.5</mu2></ode></friction></surface></collision>
+        <visual name="leg_mid_vis"><pose>0 0.0 0.0425 0 0 0</pose><geometry><box><size>0.60 0.10 0.085</size></box></geometry><material><ambient>0.55 0.38 0.20 1</ambient><diffuse>0.55 0.38 0.20 1</diffuse></material></visual>
+        <collision name="leg_right_col"><pose>0 0.30 0.0425 0 0 0</pose><geometry><box><size>0.60 0.10 0.085</size></box></geometry><surface><friction><ode><mu>2.5</mu><mu2>2.5</mu2></ode></friction></surface></collision>
+        <visual name="leg_right_vis"><pose>0 0.30 0.0425 0 0 0</pose><geometry><box><size>0.60 0.10 0.085</size></box></geometry><material><ambient>0.55 0.38 0.20 1</ambient><diffuse>0.55 0.38 0.20 1</diffuse></material></visual>
+        <collision name="deck_col"><pose>0 0 0.0975 0 0 0</pose><geometry><box><size>0.60 0.70 0.025</size></box></geometry><surface><friction><ode><mu>2.5</mu><mu2>2.5</mu2></ode></friction></surface></collision>
+        <visual name="deck_vis"><pose>0 0 0.0975 0 0 0</pose><geometry><box><size>0.60 0.70 0.025</size></box></geometry><material><ambient>0.62 0.44 0.24 1</ambient><diffuse>0.62 0.44 0.24 1</diffuse></material></visual>
+        <collision name="box_col"><pose>0 0 0.29 0 0 0</pose><geometry><box><size>0.42 0.50 0.36</size></box></geometry></collision>
+        <visual name="box_vis"><pose>0 0 0.29 0 0 0</pose><geometry><box><size>0.42 0.50 0.36</size></box></geometry><material><ambient>0.25 0.45 0.75 1</ambient><diffuse>0.25 0.45 0.75 1</diffuse></material></visual>
+      </link>
+    </model>
+
+    <model name="pallet_A3">
+      <pose>-2.0 3.25 0.0 0 0 -1.570796</pose>
+      <link name="pallet_link">
+        <inertial>
+          <pose>0 0 0.22 0 0 0</pose>
+          <mass>4.5</mass>
+          <inertia><ixx>0.18</ixx><iyy>0.18</iyy><izz>0.20</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia>
+        </inertial>
+        <collision name="leg_left_col"><pose>0 -0.30 0.0425 0 0 0</pose><geometry><box><size>0.60 0.10 0.085</size></box></geometry><surface><friction><ode><mu>2.5</mu><mu2>2.5</mu2></ode></friction></surface></collision>
+        <visual name="leg_left_vis"><pose>0 -0.30 0.0425 0 0 0</pose><geometry><box><size>0.60 0.10 0.085</size></box></geometry><material><ambient>0.55 0.38 0.20 1</ambient><diffuse>0.55 0.38 0.20 1</diffuse></material></visual>
+        <collision name="leg_mid_col"><pose>0 0.0 0.0425 0 0 0</pose><geometry><box><size>0.60 0.10 0.085</size></box></geometry><surface><friction><ode><mu>2.5</mu><mu2>2.5</mu2></ode></friction></surface></collision>
+        <visual name="leg_mid_vis"><pose>0 0.0 0.0425 0 0 0</pose><geometry><box><size>0.60 0.10 0.085</size></box></geometry><material><ambient>0.55 0.38 0.20 1</ambient><diffuse>0.55 0.38 0.20 1</diffuse></material></visual>
+        <collision name="leg_right_col"><pose>0 0.30 0.0425 0 0 0</pose><geometry><box><size>0.60 0.10 0.085</size></box></geometry><surface><friction><ode><mu>2.5</mu><mu2>2.5</mu2></ode></friction></surface></collision>
+        <visual name="leg_right_vis"><pose>0 0.30 0.0425 0 0 0</pose><geometry><box><size>0.60 0.10 0.085</size></box></geometry><material><ambient>0.55 0.38 0.20 1</ambient><diffuse>0.55 0.38 0.20 1</diffuse></material></visual>
+        <collision name="deck_col"><pose>0 0 0.0975 0 0 0</pose><geometry><box><size>0.60 0.70 0.025</size></box></geometry><surface><friction><ode><mu>2.5</mu><mu2>2.5</mu2></ode></friction></surface></collision>
+        <visual name="deck_vis"><pose>0 0 0.0975 0 0 0</pose><geometry><box><size>0.60 0.70 0.025</size></box></geometry><material><ambient>0.62 0.44 0.24 1</ambient><diffuse>0.62 0.44 0.24 1</diffuse></material></visual>
+        <collision name="box_col"><pose>0 0 0.29 0 0 0</pose><geometry><box><size>0.42 0.50 0.36</size></box></geometry></collision>
+        <visual name="box_vis"><pose>0 0 0.29 0 0 0</pose><geometry><box><size>0.42 0.50 0.36</size></box></geometry><material><ambient>0.25 0.45 0.75 1</ambient><diffuse>0.25 0.45 0.75 1</diffuse></material></visual>
+      </link>
+    </model>
+
+  </world>
+</sdf>

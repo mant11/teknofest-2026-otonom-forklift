@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+TEKNOFEST 2026 Otonom Forklift - Gazebo Fortress Simülasyon, ros_gz_bridge ve ros2_control Başlatıcı
+"""
+
+import os
+import xacro
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import IncludeLaunchDescription, RegisterEventHandler
+from launch.event_handlers import OnProcessExit
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch_ros.actions import Node
+
+
+def generate_launch_description():
+    pkg_desc = get_package_share_directory('forklift_description')
+    pkg_gz = get_package_share_directory('forklift_gazebo')
+    pkg_ros_gz_sim = get_package_share_directory('ros_gz_sim')
+
+    xacro_file = os.path.join(pkg_desc, 'urdf', 'forklift.urdf.xacro')
+    robot_description_raw = xacro.process_file(xacro_file).toxml()
+
+    world_file = os.path.join(pkg_gz, 'worlds', 'teknofest_factory.sdf')
+    bridge_config = os.path.join(pkg_gz, 'config', 'ros_gz_bridge.yaml')
+
+    # 1) Gazebo Fortress (Ignition Gazebo) Başlatma
+    gz_sim = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(pkg_ros_gz_sim, 'launch', 'gz_sim.launch.py')
+        ),
+        launch_arguments={'gz_args': f'-r {world_file}'}.items(),
+    )
+
+    # 2) Robot State Publisher
+    node_rsp = Node(
+        package='robot_state_publisher',
+        executable='robot_state_publisher',
+        output='screen',
+        parameters=[{
+            'robot_description': robot_description_raw,
+            'use_sim_time': True,
+        }],
+    )
+
+    # 3) Forklift Otonom Mobil Robotu Başlangıç Alanına (-5.2, -3.0, yaw=90 deg) Spawn Et
+    node_spawn = Node(
+        package='ros_gz_sim',
+        executable='create',
+        output='screen',
+        arguments=[
+            '-topic', 'robot_description',
+            '-name', 'teknofest_forklift',
+            '-x', '-5.2',
+            '-y', '-3.0',
+            '-z', '0.05',
+            '-Y', '1.57079632679',
+        ],
+    )
+
+    # 4) ROS 2 <-> Gazebo Fortress Topic Köprüsü (ros_gz_bridge)
+    node_bridge = Node(
+        package='ros_gz_bridge',
+        executable='parameter_bridge',
+        output='screen',
+        parameters=[{
+            'config_file': bridge_config,
+            'use_sim_time': True,
+        }],
+    )
+
+    # 5) ros2_control Controller Spawner'ları
+    spawner_jsb = Node(
+        package='controller_manager',
+        executable='spawner',
+        arguments=['joint_state_broadcaster', '--controller-manager', '/controller_manager'],
+        output='screen',
+    )
+
+    spawner_diff = Node(
+        package='controller_manager',
+        executable='spawner',
+        arguments=['diff_drive_controller', '--controller-manager', '/controller_manager'],
+        output='screen',
+    )
+
+    spawner_fork = Node(
+        package='controller_manager',
+        executable='spawner',
+        arguments=['fork_lift_controller', '--controller-manager', '/controller_manager'],
+        output='screen',
+    )
+
+    delay_controllers = RegisterEventHandler(
+        event_handler=OnProcessExit(
+            target_action=node_spawn,
+            on_exit=[spawner_jsb, spawner_diff, spawner_fork],
+        )
+    )
+
+    return LaunchDescription([
+        gz_sim,
+        node_rsp,
+        node_spawn,
+        node_bridge,
+        delay_controllers,
+    ])

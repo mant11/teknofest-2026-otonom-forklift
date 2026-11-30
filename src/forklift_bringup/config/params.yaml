@@ -1,0 +1,67 @@
+qr_and_line_node:
+  ros__parameters:
+    use_sim_time: true
+    qr_size_m: 0.18
+    spawn_x: -5.2
+    spawn_y: -3.0
+    spawn_yaw: 1.57079632679
+    hsv_lower: [85, 70, 70]
+    hsv_upper: [125, 255, 255]
+
+obstacle_monitor_node:
+  ros__parameters:
+    use_sim_time: true
+    stop_distance_m: 0.55
+    resume_distance_m: 0.65
+    front_half_angle_deg: 30.0
+    rear_half_angle_deg: 25.0
+    min_valid_range_m: 0.35
+    rear_mask_range_m: 1.15
+    scan_timeout_sec: 2.0
+
+plc_server_sim_node:
+  ros__parameters:
+    use_sim_time: true
+    tcp_host: "0.0.0.0"
+    tcp_port: 5020
+    door_open_delay_sec: 1.5
+    force_pickup: ""
+    force_dropoff: ""
+
+hybrid_mission_node:
+  ros__parameters:
+    use_sim_time: true
+    spawn_x: -5.2
+    spawn_y: -3.0
+    spawn_yaw: 1.57079632679
+    publish_map_odom_tf: true
+    auto_start_mission: true
+    max_linear_speed: 0.42
+    docking_speed: 0.16
+    max_angular_speed: 0.85
+    position_tolerance_m: 0.04
+    heading_tolerance_deg: 2.5
+    battery_drain_per_sec: 0.08
+    low_battery_threshold: 20.0
+    plc_timeout_sec: 5.0
+
+slam_toolbox:
+  ros__parameters:
+    use_sim_time: true
+    odom_frame: odom
+    map_frame: map
+    base_frame: base_footprint
+    scan_topic: /scan
+    mode: mapping
+    map_start_pose: [-5.2, -3.0, 1.57079632679]
+    debug_logging: false
+    throttle_scans: 1
+    transform_publish_period: 0.02
+    map_update_interval: 1.0
+    resolution: 0.05
+    max_laser_range: 15.0
+    minimum_time_interval: 0.2
+    transform_timeout: 0.2
+    tf_buffer_duration: 30.0
+    stack_size_to_use: 40000000
+    enable_interactive_mode: true

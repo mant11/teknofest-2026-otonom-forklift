@@ -1,0 +1,11 @@
+string robot_id
+string event_type
+string current_node
+string payload
+---
+bool accepted
+string command
+string pickup_target
+string dropoff_target
+bool door_open
+string message

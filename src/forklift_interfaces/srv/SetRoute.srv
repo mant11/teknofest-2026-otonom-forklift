@@ -1,0 +1,6 @@
+string route_name
+string[] waypoint_ids
+---
+bool success
+string message
+float32 total_distance_m
