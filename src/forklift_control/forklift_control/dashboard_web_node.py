@@ -1,25 +1,23 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TEKNOFEST 2026 Sanayide Robotik Uygulamalar Yarışması
-Ayrı Ekran / Tarayıcı Tabanlı Canlı Harita, RFID, Hız, Süre ve Kontrol Paneli Düğümü
+Ayrı Ekran / Laptop-Tablet Uyumlu Canlı Harita, RFID, Engel Bildirimi ve Kontrol Paneli
 
 Özellikler:
-- Yerel HTTP sunucusu (varsayılan http://0.0.0.0:8085) üzerinden hem aynı bilgisayarda
-  Gazebo Fortress'in yanında ayrı bir tarayıcı penceresinde, hem de aynı ağdaki
-  laptop/tablet tarayıcılarında canlı izlenebilir.
-- Canlı 2B LiDAR Haritası (/map), robot konumu/yönelimi, izlediği rota (/mission/robot_trail),
-  aktif Dijkstra rotası (/mission/active_path), anlık LiDAR taraması (/scan) ve
-  okundukça kalıcı beliren RFID etiketleri (/rfid/history_json).
-- Anlık doğrusal hız (m/s), açısal hız (rad/s), sol/sağ tekerlek hızı (rad/s) ve çatal yüksekliği (cm).
-- Aktif görev süresi ve toplam oturum/çoklu görev süresi.
-- Görev durumu, PLC kapısı, engel/E-Stop/batarya özeti, temel robot kontrolleri ve tek tık RFID test tetikleri.
+- Yerel HTTP sunucusu (http://localhost:8085 ve yerel ağ IP'si) üzerinden ayrı bir
+  tarayıcı penceresinde veya laptop/tablette Gazebo Fortress ile yan yana çalışır.
+- Canlı 2B LiDAR haritası (/map), A-B-C-D istasyonları, robot izi, aktif rota,
+  canlı LiDAR taraması ve okundukça haritada beliren kalıcı RFID etiketleri.
+- Anlık hız (m/s, rad/s, tekerlek), aktif ve toplam görev süresi, elektriksel değerler
+  (batarya %, voltaj V, akım A, güç W), 15 sn engel sayacı + sesli/görsel ikaz,
+  ön kameradan fotoğraflı "Engel Bildirimi" akışı ve ceza puanı kayıtları.
 """
 
 import base64
 import json
 import math
 import socket
+import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -56,13 +54,13 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>TEKNOFEST 2026 Otonom Forklift — Canlı Harita, RFID &amp; Kontrol Paneli</title>
+<title>Otonom Forklift — Canlı Harita, RFID ve İzleme Paneli</title>
 <style>
   :root {
-    --bg: #0e131b;
-    --panel: #161d28;
-    --panel2: #1c2533;
-    --border: #2a374b;
+    --bg: #0d121a;
+    --panel: #151c27;
+    --panel2: #1c2635;
+    --border: #2a384d;
     --text: #e6edf7;
     --muted: #8ea0b8;
     --blue: #38bdf8;
@@ -82,42 +80,42 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     overflow: hidden;
   }
   header {
-    background: linear-gradient(90deg, #0c3559, #152238);
+    background: linear-gradient(90deg, #0d3559, #152238);
     border-bottom: 1px solid var(--border);
-    padding: 8px 16px;
+    padding: 8px 14px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 10px;
     flex-wrap: wrap;
   }
-  .brand { font-weight: 700; font-size: 15px; letter-spacing: 0.3px; }
+  .brand { font-weight: 700; font-size: 14.5px; }
   .brand span { color: var(--blue); }
-  .badges { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .badges { display: flex; gap: 7px; align-items: center; flex-wrap: wrap; }
   .badge {
-    padding: 4px 10px;
+    padding: 4px 9px;
     border-radius: 999px;
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 600;
     background: var(--panel2);
     border: 1px solid var(--border);
   }
   .badge.ok { background: rgba(34,197,94,0.16); color: #86efac; border-color: rgba(34,197,94,0.45); }
-  .badge.warn { background: rgba(245,158,11,0.16); color: #fcd34d; border-color: rgba(245,158,11,0.45); }
-  .badge.err { background: rgba(239,68,68,0.22); color: #fca5a5; border-color: rgba(239,68,68,0.6); }
+  .badge.warn { background: rgba(245,158,11,0.18); color: #fcd34d; border-color: rgba(245,158,11,0.5); }
+  .badge.err { background: rgba(239,68,68,0.22); color: #fca5a5; border-color: rgba(239,68,68,0.65); }
 
   main {
     flex: 1;
     display: grid;
-    grid-template-columns: minmax(420px, 1.45fr) minmax(350px, 1fr);
+    grid-template-columns: minmax(420px, 1.35fr) minmax(380px, 1fr);
     gap: 10px;
     padding: 10px;
     min-height: 0;
   }
-  @media (max-width: 980px) {
+  @media (max-width: 1020px) {
     body { height: auto; overflow: auto; }
     main { grid-template-columns: 1fr; }
-    .map-wrap { height: 56vh; }
+    .map-wrap { height: 54vh; }
   }
   .card {
     background: var(--panel);
@@ -129,135 +127,85 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     overflow: hidden;
   }
   .card-hdr {
-    padding: 8px 12px;
+    padding: 7px 11px;
     border-bottom: 1px solid var(--border);
     background: var(--panel2);
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 700;
     color: var(--blue);
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
     display: flex;
     justify-content: space-between;
     align-items: center;
     gap: 8px;
   }
-  .map-wrap {
-    position: relative;
-    flex: 1;
-    background: #0a0f16;
-    min-height: 360px;
-  }
-  canvas#mapCanvas {
-    width: 100%;
-    height: 100%;
-    display: block;
-  }
-  .map-tools {
-    display: flex;
-    gap: 8px;
-    font-size: 11px;
-    color: var(--text);
-    font-weight: 500;
-    text-transform: none;
-  }
-  .map-tools label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+  .map-wrap { position: relative; flex: 1; background: #090e15; min-height: 360px; }
+  canvas#mapCanvas { width: 100%; height: 100%; display: block; }
+  .map-tools { display: flex; gap: 8px; font-size: 11px; color: var(--text); font-weight: 500; }
+  .map-tools label { display: flex; align-items: center; gap: 3px; cursor: pointer; }
   .map-legend {
-    position: absolute;
-    bottom: 8px;
-    left: 8px;
-    background: rgba(14,19,27,0.86);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 6px 10px;
-    font-size: 11px;
-    display: flex;
-    gap: 10px;
-    flex-wrap: wrap;
-    pointer-events: none;
+    position: absolute; bottom: 8px; left: 8px;
+    background: rgba(13,18,26,0.88); border: 1px solid var(--border);
+    border-radius: 8px; padding: 5px 9px; font-size: 10.5px;
+    display: flex; gap: 9px; flex-wrap: wrap; pointer-events: none;
   }
-  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
 
-  .right-col {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    min-height: 0;
-    overflow-y: auto;
-    padding-right: 2px;
-  }
-  .metrics-grid {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 8px;
-    padding: 10px;
-  }
+  .right-col { display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow-y: auto; padding-right: 2px; }
+  .kpi-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; padding: 8px; }
   .kpi {
-    background: var(--panel2);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 8px;
-    text-align: center;
+    background: var(--panel2); border: 1px solid var(--border);
+    border-radius: 8px; padding: 7px 6px; text-align: center;
   }
-  .kpi .lbl { font-size: 10px; color: var(--muted); text-transform: uppercase; }
-  .kpi .val { font-size: 18px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
-  .kpi .sub { font-size: 10px; color: var(--muted); margin-top: 2px; }
+  .kpi .lbl { font-size: 10px; color: var(--muted); }
+  .kpi .val { font-size: 16.5px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .kpi .sub { font-size: 10px; color: var(--muted); }
 
-  .status-body { padding: 10px 12px; font-size: 12px; display: flex; flex-direction: column; gap: 6px; }
-  .state-banner {
-    font-size: 14px;
+  .warn-banner {
+    display: none;
+    background: rgba(239,68,68,0.22);
+    border: 1px solid #ef4444;
+    color: #fecaca;
+    padding: 7px 11px;
+    border-radius: 8px;
+    font-size: 12.5px;
     font-weight: 700;
-    padding: 7px 10px;
-    border-radius: 7px;
-    background: rgba(56,189,248,0.12);
-    border-left: 4px solid var(--blue);
+    align-items: center;
+    justify-content: space-between;
   }
-  .kv-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 6px 12px;
+  .warn-banner.show { display: flex; }
+
+  .body-pad { padding: 8px 10px; display: flex; flex-direction: column; gap: 7px; font-size: 12px; }
+  .state-banner {
+    font-size: 13px; font-weight: 700; padding: 6px 9px; border-radius: 7px;
+    background: rgba(56,189,248,0.12); border-left: 4px solid var(--blue);
   }
-  .kv { display: flex; justify-content: space-between; border-bottom: 1px dashed rgba(255,255,255,0.06); padding-bottom: 3px; }
+  .kv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 12px; font-size: 11.5px; }
+  .kv { display: flex; justify-content: space-between; border-bottom: 1px dashed rgba(255,255,255,0.07); padding-bottom: 2px; }
   .kv span:first-child { color: var(--muted); }
   .kv span:last-child { font-weight: 600; font-variant-numeric: tabular-nums; }
 
-  .rfid-body { padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; }
-  .rfid-trigger { display: flex; gap: 6px; flex-wrap: wrap; }
-  .rfid-trigger input {
-    flex: 1;
-    min-width: 120px;
-    background: #0d131c;
-    border: 1px solid var(--border);
-    color: var(--text);
-    border-radius: 6px;
-    padding: 6px 8px;
-    font-size: 12px;
+  .alert-list { display: flex; flex-direction: column; gap: 8px; max-height: 195px; overflow-y: auto; }
+  .alert-item {
+    display: grid; grid-template-columns: 120px 1fr; gap: 8px;
+    background: var(--panel2); border: 1px solid rgba(245,158,11,0.45);
+    border-radius: 8px; padding: 6px;
   }
-  table.rfid-tbl {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 11px;
-  }
-  table.rfid-tbl th, table.rfid-tbl td {
-    text-align: left;
-    padding: 4px 6px;
-    border-bottom: 1px solid rgba(255,255,255,0.07);
-  }
-  table.rfid-tbl th { color: var(--muted); font-weight: 600; }
-  .tbl-scroll { max-height: 165px; overflow-y: auto; }
+  .alert-item img { width: 120px; height: 84px; object-fit: cover; border-radius: 5px; background: #000; }
+  .alert-meta { font-size: 11px; display: flex; flex-direction: column; justify-content: center; gap: 3px; }
 
-  .ctrl-body { padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; }
-  .btn-row { display: flex; gap: 6px; flex-wrap: wrap; }
+  table.tbl { width: 100%; border-collapse: collapse; font-size: 11px; }
+  table.tbl th, table.tbl td { text-align: left; padding: 4px 5px; border-bottom: 1px solid rgba(255,255,255,0.07); }
+  table.tbl th { color: var(--muted); }
+  .scroll-sm { max-height: 130px; overflow-y: auto; }
+
+  .btn-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  input.txt {
+    flex: 1; min-width: 115px; background: #0c121b; border: 1px solid var(--border);
+    color: var(--text); border-radius: 6px; padding: 5px 8px; font-size: 12px;
+  }
   button {
-    border: 1px solid var(--border);
-    background: var(--panel2);
-    color: var(--text);
-    padding: 6px 10px;
-    border-radius: 6px;
-    font-size: 12px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: opacity 0.15s;
+    border: 1px solid var(--border); background: var(--panel2); color: var(--text);
+    padding: 5px 9px; border-radius: 6px; font-size: 11.5px; font-weight: 600; cursor: pointer;
   }
   button:hover { opacity: 0.88; }
   button:disabled { opacity: 0.35; cursor: not-allowed; }
@@ -266,44 +214,33 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   button.danger { background: #b91c1c; border-color: #ef4444; }
   button.warn { background: #b45309; border-color: #f59e0b; }
   button.magenta { background: #86198f; border-color: #e879f9; }
-  .plc-log {
-    background: #0a0f16;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 6px 8px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 10.5px;
-    color: #86efac;
-    max-height: 92px;
-    overflow-y: auto;
-    white-space: pre-wrap;
-  }
 </style>
 </head>
 <body>
 <header>
-  <div class="brand">TEKNOFEST 2026 Otonom Forklift — <span>Canlı Harita, RFID &amp; Kontrol Paneli</span></div>
+  <div class="brand">Otonom Forklift — <span>Canlı Harita, RFID, Engel Bildirimi ve Kontrol Paneli</span></div>
   <div class="badges">
-    <span id="bConn" class="badge warn">Bağlanıyor...</span>
-    <span id="bPlc" class="badge">PLC: -</span>
-    <span id="bDoor" class="badge">Kapı: KAPALI</span>
-    <span id="bObs" class="badge ok">Engel: YOK</span>
-    <span id="bEstop" class="badge ok">E-STOP: NORMAL</span>
+    <span id="bConn" class="badge warn">Bağlanıyor</span>
+    <span id="bDoor" class="badge">Kapı: Kapalı</span>
+    <span id="bObs" class="badge ok">Engel: Yok</span>
+    <span id="bEstop" class="badge ok">E-Stop: Normal</span>
+    <span id="bPen" class="badge ok">Ceza: 0 Puan</span>
     <span id="bBatt" class="badge ok">Batarya: %100</span>
   </div>
 </header>
 
 <main>
-  <!-- SOL: CANLI 2B HARİTA + ROBOT + ROTA + RFID -->
+  <!-- SOL: CANLI HARİTA -->
   <section class="card">
     <div class="card-hdr">
-      <span>Canlı Parkur &amp; 2B LiDAR Haritası (/map) + RFID İşaretçileri</span>
+      <span>Canlı Harita (/map), A-B-C-D İstasyonları ve RFID İşaretçileri</span>
       <div class="map-tools">
         <label><input type="checkbox" id="chkMap" checked> /map</label>
         <label><input type="checkbox" id="chkScan" checked> LiDAR</label>
         <label><input type="checkbox" id="chkTrail" checked> İz</label>
-        <label><input type="checkbox" id="chkOverlay" checked> Bölgeler</label>
+        <label><input type="checkbox" id="chkOverlay" checked> İstasyonlar</label>
         <label><input type="checkbox" id="chkRfid" checked> RFID</label>
+        <label><input type="checkbox" id="chkSound" checked> İkaz Sesi</label>
       </div>
     </div>
     <div class="map-wrap">
@@ -311,115 +248,131 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       <div class="map-legend">
         <span><i class="dot" style="background:#f97316"></i>Forklift &amp; İz</span>
         <span><i class="dot" style="background:#38bdf8"></i>Aktif Rota</span>
-        <span><i class="dot" style="background:#4ade80"></i>Canlı LiDAR</span>
-        <span><i class="dot" style="background:#e879f9"></i>Sim RFID</span>
-        <span><i class="dot" style="background:#facc15"></i>Harici/Test RFID</span>
-        <span><i class="dot" style="background:#ef4444"></i>PLC Kapısı</span>
+        <span><i class="dot" style="background:#4ade80"></i>LiDAR</span>
+        <span><i class="dot" style="background:#e879f9"></i>İstasyon RFID</span>
+        <span><i class="dot" style="background:#facc15"></i>Test RFID</span>
+        <span><i class="dot" style="background:#ef4444"></i>Engel / Kapı</span>
       </div>
     </div>
   </section>
 
-  <!-- SAĞ: HIZ, SÜRE, DURUM, RFID TABLOSU VE KONTROLLER -->
+  <!-- SAĞ: TELEMETRİ, ELEKTRİK, ENGEL BİLDİRİMİ, RFID, CEZA VE KONTROL -->
   <section class="right-col">
-    <!-- HIZ VE SÜRE GÖSTERGELERİ -->
+    <div id="warnBanner" class="warn-banner">
+      <span id="warnText">ENGEL İKAZI: Araç bekliyor...</span>
+      <span id="warnCountdown">15.0 sn</span>
+    </div>
+
+    <!-- HIZ & SÜRE -->
     <div class="card">
       <div class="card-hdr">
-        <span>Anlık Hız, Çatal ve Görev Süreleri</span>
-        <span id="poseText" style="color:#cbd5e1;font-weight:500;text-transform:none">X:0.00 Y:0.00 Yaw:0°</span>
+        <span>Hız ve Görev Süreleri</span>
+        <span id="poseText" style="color:#cbd5e1;font-weight:500">X:0.00 Y:0.00 Yaw:0°</span>
       </div>
-      <div class="metrics-grid">
-        <div class="kpi">
-          <div class="lbl">Doğrusal Hız</div>
-          <div class="val" id="vLin">0.00</div>
-          <div class="sub">m/s</div>
-        </div>
-        <div class="kpi">
-          <div class="lbl">Açısal Hız</div>
-          <div class="val" id="vAng">0.00</div>
-          <div class="sub">rad/s</div>
-        </div>
-        <div class="kpi">
-          <div class="lbl">Aktif Görev</div>
-          <div class="val" id="tActive" style="color:#38bdf8">00:00</div>
-          <div class="sub">sn</div>
-        </div>
-        <div class="kpi">
-          <div class="lbl">Toplam Süre</div>
-          <div class="val" id="tTotal" style="color:#4ade80">00:00</div>
-          <div class="sub">oturum</div>
-        </div>
+      <div class="kpi-row">
+        <div class="kpi"><div class="lbl">Doğrusal Hız</div><div class="val" id="vLin">0.00</div><div class="sub">m/s</div></div>
+        <div class="kpi"><div class="lbl">Açısal Hız</div><div class="val" id="vAng">0.00</div><div class="sub">rad/s</div></div>
+        <div class="kpi"><div class="lbl">Aktif Görev</div><div class="val" id="tActive" style="color:#38bdf8">00:00</div><div class="sub">dk:sn</div></div>
+        <div class="kpi"><div class="lbl">Toplam Süre</div><div class="val" id="tTotal" style="color:#4ade80">00:00</div><div class="sub">oturum</div></div>
       </div>
     </div>
 
-    <!-- GÖREV DURUMU VE TOLERANSLAR -->
+    <!-- ELEKTRİKSEL DEĞERLER -->
     <div class="card">
       <div class="card-hdr">
-        <span>Görev Durumu ve Hassasiyet Metrikleri</span>
-        <span id="taskBadge" style="color:#fcd34d;text-transform:none">Görev: -</span>
+        <span>Elektriksel Değerler (48V Batarya Sistemi)</span>
+        <span id="kvForkTop" style="color:#fcd34d">Çatal: 0.0 cm | Yüksüz</span>
       </div>
-      <div class="status-body">
-        <div class="state-banner" id="stateBanner">a) Göreve hazır bekleme durumu (idle)</div>
+      <div class="kpi-row">
+        <div class="kpi"><div class="lbl">Şarj Durumu</div><div class="val" id="eSoc" style="color:#4ade80">%100</div><div class="sub">LiFePO4</div></div>
+        <div class="kpi"><div class="lbl">Voltaj</div><div class="val" id="eVolt">52.0</div><div class="sub">V</div></div>
+        <div class="kpi"><div class="lbl">Çekilen Akım</div><div class="val" id="eCurr" style="color:#fbbf24">2.4</div><div class="sub">A</div></div>
+        <div class="kpi"><div class="lbl">Anlık Güç</div><div class="val" id="ePow">125</div><div class="sub">W</div></div>
+      </div>
+    </div>
+
+    <!-- GÖREV DURUMU VE CEZA PUANI -->
+    <div class="card">
+      <div class="card-hdr">
+        <span>Görev Durumu ve Ceza Denetimi</span>
+        <span id="taskBadge" style="color:#fcd34d">Görev: -</span>
+      </div>
+      <div class="body-pad">
+        <div class="state-banner" id="stateBanner">Göreve hazır bekleme (idle)</div>
         <div class="kv-grid">
           <div class="kv"><span>Düğüm / Son QR</span><span id="kvNode">START / YOK</span></div>
-          <div class="kv"><span>Yük / Çatal</span><span id="kvFork">YÜKSÜZ / 0.0 cm</span></div>
-          <div class="kv"><span>Tekerlek (Sol/Sağ)</span><span id="kvWheels">0.0 / 0.0 rad/s</span></div>
           <div class="kv"><span>Engel Mesafesi</span><span id="kvObsDist">15.00 m</span></div>
           <div class="kv"><span>Rota Sapması (CTE)</span><span id="kvCte">0.00 cm</span></div>
           <div class="kv"><span>Hedef Hatası</span><span id="kvGoal">0.0 cm / 0.0°</span></div>
+          <div class="kv"><span>Tekerlek (Sol/Sağ)</span><span id="kvWheels">0.0 / 0.0 rad/s</span></div>
+          <div class="kv"><span>Ceza Puanı</span><span id="kvPenalty" style="color:#4ade80">0 puan (Temiz)</span></div>
         </div>
-        <div style="font-size:11px;color:#94a3b8" id="plcLast">PLC: Bekleniyor...</div>
+        <div style="font-size:11px;color:#94a3b8" id="plcLast">Durum: Hazır</div>
       </div>
     </div>
 
-    <!-- RFID OKUMA TABLOSU VE TEST TETİĞİ -->
+    <!-- ENGEL BİLDİRİMİ (FOTOĞRAF + KONUM) -->
     <div class="card">
       <div class="card-hdr">
-        <span>Okunan RFID Etiketleri (Haritada Kalıcı)</span>
-        <span id="rfidCount" style="color:#e879f9;text-transform:none">0 etiket</span>
+        <span>Engel Bildirimleri (Ön Kamera + Konum)</span>
+        <span id="alertCount" style="color:#fbbf24">0 bildirim</span>
       </div>
-      <div class="rfid-body">
-        <div class="rfid-trigger">
-          <input type="text" id="rfidInput" placeholder="Test RFID ID (örn: RFID-TEST-01)" value="RFID-TEST-01">
-          <button class="magenta" onclick="sendRfidTest()">RFID Oku (Test)</button>
-          <button onclick="sendRfidTest('RFID-CHECKPOINT-99')">+ Checkpoint</button>
+      <div class="body-pad">
+        <div class="alert-list" id="alertList">
+          <div style="color:#64748b;font-size:11.5px">Henüz engel bildirimi oluşmadı.</div>
         </div>
-        <div class="tbl-scroll">
-          <table class="rfid-tbl">
+      </div>
+    </div>
+
+    <!-- RFID ETİKETLERİ -->
+    <div class="card">
+      <div class="card-hdr">
+        <span>Okunan İstasyon RFID Etiketleri</span>
+        <span id="rfidCount" style="color:#e879f9">0 etiket</span>
+      </div>
+      <div class="body-pad">
+        <div class="btn-row">
+          <input class="txt" type="text" id="rfidInput" value="RFID-TEST-01" placeholder="Etiket ID">
+          <button class="magenta" onclick="sendRfidTest()">RFID Oku</button>
+          <button onclick="sendObsTest('spawn')">Öne Engel Koy</button>
+          <button onclick="sendObsTest('remove')">Engeli Kaldır</button>
+        </div>
+        <div class="scroll-sm">
+          <table class="tbl">
             <thead>
-              <tr><th>Etiket ID</th><th>Konum (X, Y)</th><th>Düğüm / Görev</th><th>Saat</th><th>#</th></tr>
+              <tr><th>Etiket</th><th>İstasyon</th><th>Konum (X,Y)</th><th>Özellik</th><th>Saat</th></tr>
             </thead>
             <tbody id="rfidTbody">
-              <tr><td colspan="5" style="color:#64748b">Henüz RFID etiketi okunmadı...</td></tr>
+              <tr><td colspan="5" style="color:#64748b">Henüz RFID okunmadı.</td></tr>
             </tbody>
           </table>
         </div>
       </div>
     </div>
 
-    <!-- KONTROL VE PLC LOG -->
+    <!-- KONTROL ÇUBUĞU -->
     <div class="card">
       <div class="card-hdr">
-        <span>Kontrol Paneli &amp; PLC Günlüğü</span>
-        <span id="modeLbl" style="color:#86efac;text-transform:none">Mod: OTOMATİK</span>
+        <span>Kontrol ve Test Komutları</span>
+        <span id="modeLbl" style="color:#86efac">Mod: Otomatik</span>
       </div>
-      <div class="ctrl-body">
+      <div class="body-pad">
         <div class="btn-row">
           <button class="success" onclick="sendCtrl('start_mission')">Görevi Başlat</button>
-          <button class="danger" onclick="sendCtrl('estop_on')">ACİL STOP</button>
+          <button class="danger" onclick="sendCtrl('estop_on')">Acil Stop</button>
           <button class="primary" onclick="sendCtrl('estop_off')">E-Stop Sıfırla</button>
           <button class="warn" id="btnMode" onclick="toggleMode()">Manuel Mod</button>
           <button onclick="sendCtrl('low_battery')">Batarya %18</button>
         </div>
-        <div class="btn-row" id="manualBar">
+        <div class="btn-row">
           <button class="mbtn" disabled onclick="sendManual(0.25,0)">İleri</button>
           <button class="mbtn" disabled onclick="sendManual(-0.20,0)">Geri</button>
           <button class="mbtn" disabled onclick="sendManual(0,0.45)">Sol</button>
           <button class="mbtn" disabled onclick="sendManual(0,-0.45)">Sağ</button>
           <button class="mbtn" disabled onclick="sendManual(0,0)">Dur</button>
-          <button class="mbtn" disabled onclick="sendFork(0.15)">Çatal +</button>
-          <button class="mbtn" disabled onclick="sendFork(0.0)">Çatal -</button>
+          <button class="mbtn" disabled onclick="sendFork(0.15)">Çatal Kaldır</button>
+          <button class="mbtn" disabled onclick="sendFork(0.0)">Çatal İndir</button>
         </div>
-        <div class="plc-log" id="plcLog">PLC günlükleri bekleniyor...</div>
       </div>
     </div>
   </section>
@@ -428,29 +381,45 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 <script>
 const canvas = document.getElementById('mapCanvas');
 const ctx = canvas.getContext('2d');
-
 let stateData = null;
 let mapData = null;
 let mapOffscreen = null;
 let manualActive = false;
+let lastBeepStamp = '';
+let lastAlertCount = -1;
+let audioCtx = null;
 
 const ARENA = { minX: -7.6, maxX: 7.6, minY: -5.0, maxY: 5.0 };
 
+function playWarningBeep() {
+  if (!document.getElementById('chkSound').checked) return;
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = 880;
+    gain.gain.value = 0.08;
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start();
+    osc.stop(audioCtx.currentTime + 0.16);
+  } catch (e) {}
+}
+
 function fmtTime(sec) {
   const s = Math.max(0, Math.floor(sec || 0));
-  const m = Math.floor(s / 60);
-  const r = s % 60;
-  return String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0');
+  return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
 }
 
 function worldToCanvas(wx, wy, w, h) {
-  const pad = 18;
-  const spanX = ARENA.maxX - ARENA.minX;
-  const spanY = ARENA.maxY - ARENA.minY;
-  const scale = Math.min((w - 2 * pad) / spanX, (h - 2 * pad) / spanY);
-  const cx = w / 2 + (wx - (ARENA.minX + ARENA.maxX) / 2) * scale;
-  const cy = h / 2 - (wy - (ARENA.minY + ARENA.maxY) / 2) * scale;
-  return { x: cx, y: cy, scale };
+  const pad = 16;
+  const scale = Math.min((w - 2 * pad) / (ARENA.maxX - ARENA.minX), (h - 2 * pad) / (ARENA.maxY - ARENA.minY));
+  return {
+    x: w / 2 + (wx - (ARENA.minX + ARENA.maxX) / 2) * scale,
+    y: h / 2 - (wy - (ARENA.minY + ARENA.maxY) / 2) * scale,
+    scale
+  };
 }
 
 function buildMapImage(m) {
@@ -463,18 +432,14 @@ function buildMapImage(m) {
   const img = octx.createImageData(m.width, m.height);
   const d = img.data;
   for (let gy = 0; gy < m.height; gy++) {
-    const rowFlip = m.height - 1 - gy;
+    const rf = m.height - 1 - gy;
     for (let gx = 0; gx < m.width; gx++) {
-      const valByte = raw.charCodeAt(gy * m.width + gx);
-      const v = valByte > 127 ? valByte - 256 : valByte;
-      const idx = (rowFlip * m.width + gx) * 4;
-      if (v < 0) {
-        d[idx] = 16; d[idx + 1] = 24; d[idx + 2] = 36; d[idx + 3] = 255;
-      } else if (v >= 55) {
-        d[idx] = 226; d[idx + 1] = 242; d[idx + 2] = 255; d[idx + 3] = 255;
-      } else {
-        d[idx] = 44; d[idx + 1] = 60; d[idx + 2] = 82; d[idx + 3] = 255;
-      }
+      const vb = raw.charCodeAt(gy * m.width + gx);
+      const v = vb > 127 ? vb - 256 : vb;
+      const idx = (rf * m.width + gx) * 4;
+      if (v < 0) { d[idx]=14; d[idx+1]=22; d[idx+2]=34; d[idx+3]=255; }
+      else if (v >= 55) { d[idx]=224; d[idx+1]=242; d[idx+2]=255; d[idx+3]=255; }
+      else { d[idx]=42; d[idx+1]=58; d[idx+2]=80; d[idx+3]=255; }
     }
   }
   octx.putImageData(img, 0, 0);
@@ -488,20 +453,10 @@ function drawArenaOverlay(w, h) {
     const pw = rw * scale, ph = rh * scale;
     ctx.fillStyle = fill;
     ctx.fillRect(p.x - pw / 2, p.y - ph / 2, pw, ph);
-    if (stroke) {
-      ctx.strokeStyle = stroke;
-      ctx.lineWidth = 1.2;
-      ctx.strokeRect(p.x - pw / 2, p.y - ph / 2, pw, ph);
-    }
-    if (label) {
-      ctx.fillStyle = '#cbd5e1';
-      ctx.font = 'bold 10px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(label, p.x, p.y + 3);
-    }
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 1.3; ctx.strokeRect(p.x - pw / 2, p.y - ph / 2, pw, ph); }
+    if (label) { ctx.fillStyle = '#e2e8f0'; ctx.font = 'bold 11px sans-serif'; ctx.textAlign = 'center'; ctx.fillText(label, p.x, p.y + 4); }
   };
 
-  // Dış duvar çerçevesi ve orta bölme
   ctx.strokeStyle = 'rgba(148,163,184,0.45)';
   ctx.lineWidth = 2;
   const tl = worldToCanvas(-7.0, 4.5, w, h);
@@ -509,38 +464,24 @@ function drawArenaOverlay(w, h) {
   rect(0.0, 2.15, 0.30, 4.70, 'rgba(100,116,139,0.55)', null, '');
   rect(0.0, -3.15, 0.30, 2.70, 'rgba(100,116,139,0.55)', null, '');
 
-  // PLC Kapı (anlık açık/kapalı)
   const doorPos = stateData ? (stateData.door_pos || 0.0) : 0.0;
-  rect(0.0, -1.0 + doorPos, 0.14, 1.56, doorPos > 0.5 ? 'rgba(34,197,94,0.65)' : 'rgba(239,68,68,0.8)', '#fca5a5', '');
+  rect(0.0, -1.0 + doorPos, 0.14, 1.56, doorPos > 0.5 ? 'rgba(34,197,94,0.65)' : 'rgba(239,68,68,0.85)', '#fca5a5', '');
 
-  // Başlangıç & Şarj
-  rect(-5.2, -3.0, 1.4, 1.8, 'rgba(249,115,22,0.16)', 'rgba(249,115,22,0.6)', 'START');
-  rect(-6.05, -3.0, 0.6, 0.8, 'rgba(34,197,94,0.16)', 'rgba(34,197,94,0.6)', 'ŞARJ');
+  rect(-5.2, -2.15, 1.3, 1.4, 'rgba(249,115,22,0.16)', 'rgba(249,115,22,0.65)', 'START');
+  rect(-5.2, -3.65, 0.80, 0.80, 'rgba(245,158,11,0.22)', 'rgba(251,191,36,0.75)', 'YÜK-0');
+  rect(-6.15, -2.15, 0.55, 0.80, 'rgba(34,197,94,0.16)', 'rgba(34,197,94,0.6)', 'ŞARJ');
 
-  // Alma (A1..A3) ve Bırakma (B1..B3) bölgeleri + 1.5m şeritler
-  [[-5.2, 'A1'], [-3.6, 'A2'], [-2.0, 'A3']].forEach(([ax, lbl]) => {
-    rect(ax, 1.75, 0.08, 1.50, 'rgba(56,189,248,0.55)', null, '');
-    rect(ax, 3.28, 0.70, 0.60, 'rgba(59,130,246,0.22)', 'rgba(96,165,250,0.7)', lbl);
-  });
-  [[2.2, 'B1'], [-1.0, 'B2'], [-3.2, 'B3']].forEach(([by, lbl]) => {
-    rect(4.45, by, 1.50, 0.08, 'rgba(56,189,248,0.55)', null, '');
-    rect(5.95, by, 0.75, 0.75, 'rgba(34,197,94,0.18)', 'rgba(74,222,128,0.7)', lbl);
-  });
+  rect(-5.2, 1.75, 0.08, 1.50, 'rgba(56,189,248,0.55)', null, '');
+  rect(-5.2, 3.28, 0.75, 0.75, 'rgba(59,130,246,0.22)', 'rgba(96,165,250,0.8)', 'A');
 
-  // QR Noktaları
-  const qrs = [
-    ['q1',-5.2,-2.0],['q2',-5.2,1.0],['q3',-3.6,1.0],['q4',-2.0,1.0],
-    ['q5',-1.3,-1.0],['q6',1.3,-1.0],['q7',3.7,-3.2],['q8',3.7,-1.0],['q9',3.7,2.2]
-  ];
-  qrs.forEach(([id, qx, qy]) => {
-    const p = worldToCanvas(qx, qy, w, h);
-    ctx.fillStyle = 'rgba(226,232,240,0.45)';
-    ctx.fillRect(p.x - 3, p.y - 3, 6, 6);
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '9px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(id, p.x, p.y - 6);
-  });
+  rect(-3.6, 1.75, 0.08, 1.50, 'rgba(56,189,248,0.55)', null, '');
+  rect(-3.6, 3.28, 0.75, 0.75, 'rgba(59,130,246,0.22)', 'rgba(96,165,250,0.8)', 'B');
+
+  rect(4.45, 2.2, 1.50, 0.08, 'rgba(56,189,248,0.55)', null, '');
+  rect(5.95, 2.2, 0.75, 0.75, 'rgba(34,197,94,0.20)', 'rgba(74,222,128,0.8)', 'C');
+
+  rect(4.45, -3.2, 1.50, 0.08, 'rgba(56,189,248,0.55)', null, '');
+  rect(5.95, -3.2, 0.75, 0.75, 'rgba(34,197,94,0.20)', 'rgba(74,222,128,0.8)', 'D');
 }
 
 function renderCanvas() {
@@ -553,30 +494,24 @@ function renderCanvas() {
     canvas.height = Math.floor(h * dpr);
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.fillStyle = '#0a0f16';
+  ctx.fillStyle = '#090e15';
   ctx.fillRect(0, 0, w, h);
 
-  // 1) Canlı /map OccupancyGrid
   if (document.getElementById('chkMap').checked && mapOffscreen && mapData) {
     const tl = worldToCanvas(mapData.origin_x, mapData.origin_y + mapData.height * mapData.resolution, w, h);
     const br = worldToCanvas(mapData.origin_x + mapData.width * mapData.resolution, mapData.origin_y, w, h);
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(mapOffscreen, tl.x, tl.y, br.x - tl.x, br.y - tl.y);
   }
-
-  // 2) Parkur bölmeleri
-  if (document.getElementById('chkOverlay').checked) {
-    drawArenaOverlay(w, h);
-  }
-
+  if (document.getElementById('chkOverlay').checked) drawArenaOverlay(w, h);
   if (!stateData) return;
+
   const { scale } = worldToCanvas(0, 0, w, h);
 
-  // 3) Robotun izlediği yol (Trail)
   if (document.getElementById('chkTrail').checked && stateData.trail && stateData.trail.length > 1) {
     ctx.beginPath();
     ctx.strokeStyle = 'rgba(249,115,22,0.75)';
-    ctx.lineWidth = 2.2;
+    ctx.lineWidth = 2.1;
     stateData.trail.forEach(([tx, ty], i) => {
       const p = worldToCanvas(tx, ty, w, h);
       if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
@@ -584,13 +519,12 @@ function renderCanvas() {
     ctx.stroke();
   }
 
-  // 4) Aktif Dijkstra rotası
   if (stateData.active_path && stateData.active_path.length > 1) {
     ctx.save();
     ctx.beginPath();
     ctx.setLineDash([6, 4]);
     ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 2.4;
+    ctx.lineWidth = 2.3;
     stateData.active_path.forEach(([px, py], i) => {
       const p = worldToCanvas(px, py, w, h);
       if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
@@ -599,106 +533,130 @@ function renderCanvas() {
     ctx.restore();
   }
 
-  // 5) Canlı LiDAR noktaları
   if (document.getElementById('chkScan').checked && stateData.scan_pts) {
-    ctx.fillStyle = 'rgba(74,222,128,0.8)';
+    ctx.fillStyle = 'rgba(74,222,128,0.82)';
     stateData.scan_pts.forEach(([sx, sy]) => {
       const p = worldToCanvas(sx, sy, w, h);
       ctx.fillRect(p.x - 1.5, p.y - 1.5, 3, 3);
     });
   }
 
-  // 6) Kalıcı RFID Etiket İşaretçileri
+  // Engel bildirim pinleri haritada
+  (stateData.obstacle_alerts || []).forEach(al => {
+    const p = worldToCanvas(al.x, al.y, w, h);
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 7, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(239,68,68,0.85)';
+    ctx.fill();
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.fillStyle = '#fecaca';
+    ctx.font = 'bold 9.5px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`ENGEL #${al.alert_id}`, p.x, p.y + 17);
+  });
+
+  // Kalıcı RFID işaretçileri
   if (document.getElementById('chkRfid').checked && stateData.rfid_tags) {
     stateData.rfid_tags.forEach(tag => {
       const p = worldToCanvas(tag.map_x, tag.map_y, w, h);
-      const isSim = tag.reader_source === 'sim_rfid';
-      const col = isSim ? '#e879f9' : '#facc15';
+      const col = tag.reader_source === 'istasyon_rfid' ? '#e879f9' : '#facc15';
       ctx.save();
       ctx.translate(p.x, p.y);
       ctx.rotate(Math.PI / 4);
       ctx.fillStyle = col;
       ctx.fillRect(-5.5, -5.5, 11, 11);
-      ctx.strokeStyle = '#0e131b';
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = '#0d121a';
+      ctx.lineWidth = 1.4;
       ctx.strokeRect(-5.5, -5.5, 11, 11);
       ctx.restore();
 
-      // Etiket metin kutusu
       const txt = tag.tag_id;
       ctx.font = 'bold 10px sans-serif';
       const tw = ctx.measureText(txt).width + 8;
-      ctx.fillStyle = 'rgba(14,19,27,0.88)';
+      ctx.fillStyle = 'rgba(13,18,26,0.9)';
       ctx.fillRect(p.x - tw / 2, p.y - 24, tw, 15);
       ctx.strokeStyle = col;
       ctx.lineWidth = 1;
       ctx.strokeRect(p.x - tw / 2, p.y - 24, tw, 15);
-      ctx.fillStyle = '#ffffff';
+      ctx.fillStyle = '#fff';
       ctx.textAlign = 'center';
       ctx.fillText(txt, p.x, p.y - 13);
     });
   }
 
-  // 7) Forklift gövdesi + çatallar + yön oku
+  // Forklift
   const rp = worldToCanvas(stateData.pose.x, stateData.pose.y, w, h);
   ctx.save();
   ctx.translate(rp.x, rp.y);
   ctx.rotate(-stateData.pose.yaw);
-  const len = 0.80 * scale, wid = 0.58 * scale;
-  const flen = 0.60 * scale;
-  // Çatallar (-X yönü)
+  const len = 0.80 * scale, wid = 0.58 * scale, flen = 0.60 * scale;
   ctx.fillStyle = stateData.is_loaded ? '#60a5fa' : '#94a3b8';
   ctx.fillRect(-len / 2 - flen, -0.18 * scale, flen, 0.08 * scale);
   ctx.fillRect(-len / 2 - flen,  0.10 * scale, flen, 0.08 * scale);
   if (stateData.is_loaded) {
-    ctx.fillStyle = 'rgba(59,130,246,0.65)';
+    ctx.fillStyle = 'rgba(59,130,246,0.68)';
     ctx.strokeStyle = '#93c5fd';
     ctx.lineWidth = 1.4;
     ctx.fillRect(-len / 2 - flen, -0.32 * scale, flen, 0.64 * scale);
     ctx.strokeRect(-len / 2 - flen, -0.32 * scale, flen, 0.64 * scale);
   }
-  // Şasi
   ctx.fillStyle = '#f97316';
   ctx.strokeStyle = '#fff7ed';
   ctx.lineWidth = 1.8;
   ctx.fillRect(-len / 2, -wid / 2, len, wid);
   ctx.strokeRect(-len / 2, -wid / 2, len, wid);
-  // İleri (+X) yön oku
   ctx.beginPath();
   ctx.moveTo(len / 2 + 6, 0);
   ctx.lineTo(len / 2 - 4, -5);
   ctx.lineTo(len / 2 - 4, 5);
   ctx.closePath();
-  ctx.fillStyle = '#ffffff';
+  ctx.fillStyle = '#fff';
   ctx.fill();
   ctx.restore();
 }
 
 function updateUI(d) {
   stateData = d;
-  document.getElementById('bConn').textContent = 'ROS 2: CANLI';
+  document.getElementById('bConn').textContent = 'ROS 2: Canlı';
   document.getElementById('bConn').className = 'badge ok';
 
-  const bPlc = document.getElementById('bPlc');
-  bPlc.textContent = d.plc_connected ? 'PLC: BAĞLI' : 'PLC: BEKLİYOR';
-  bPlc.className = 'badge ' + (d.plc_connected ? 'ok' : 'warn');
-
-  const bDoor = document.getElementById('bDoor');
   const doorOpen = (d.door_pos || 0) > 0.5;
-  bDoor.textContent = doorOpen ? 'Kapı: AÇIK' : 'Kapı: KAPALI';
-  bDoor.className = 'badge ' + (doorOpen ? 'ok' : 'warn');
+  document.getElementById('bDoor').textContent = doorOpen ? 'Kapı: Açık' : 'Kapı: Kapalı';
+  document.getElementById('bDoor').className = 'badge ' + (doorOpen ? 'ok' : 'warn');
 
-  const bObs = document.getElementById('bObs');
-  bObs.textContent = d.obstacle_detected ? `Engel: DUR (${d.min_obstacle_distance.toFixed(2)}m)` : 'Engel: YOK';
-  bObs.className = 'badge ' + (d.obstacle_detected ? 'err' : 'ok');
+  document.getElementById('bObs').textContent = d.obstacle_detected ? `Engel: Dur (${d.min_obstacle_distance.toFixed(2)}m)` : 'Engel: Yok';
+  document.getElementById('bObs').className = 'badge ' + (d.obstacle_detected ? 'err' : 'ok');
 
-  const bEstop = document.getElementById('bEstop');
-  bEstop.textContent = d.emergency_stop_active ? 'E-STOP: AKTİF!' : 'E-STOP: NORMAL';
-  bEstop.className = 'badge ' + (d.emergency_stop_active ? 'err' : 'ok');
+  document.getElementById('bEstop').textContent = d.emergency_stop_active ? 'E-Stop: Aktif' : 'E-Stop: Normal';
+  document.getElementById('bEstop').className = 'badge ' + (d.emergency_stop_active ? 'err' : 'ok');
 
-  const bBatt = document.getElementById('bBatt');
-  bBatt.textContent = `Batarya: %${d.battery_percentage.toFixed(1)}`;
-  bBatt.className = 'badge ' + (d.battery_percentage < 25 ? 'err' : (d.battery_percentage < 50 ? 'warn' : 'ok'));
+  const pen = d.penalties || { total_penalty_points: 0, counts: {}, events: [] };
+  document.getElementById('bPen').textContent = `Ceza: ${pen.total_penalty_points} Puan`;
+  document.getElementById('bPen').className = 'badge ' + (pen.total_penalty_points > 0 ? 'err' : 'ok');
+
+  const elec = d.electrical || { voltage_v: 52.0, current_a: 2.4, power_w: 125.0, battery_pct: d.battery_percentage };
+  document.getElementById('bBatt').textContent = `Batarya: %${elec.battery_pct.toFixed(1)}`;
+  document.getElementById('bBatt').className = 'badge ' + (elec.battery_pct < 25 ? 'err' : (elec.battery_pct < 50 ? 'warn' : 'ok'));
+
+  // 15 sn engel uyarı bandı + sesli ikaz
+  const ws = d.warning_sound || {};
+  const wb = document.getElementById('warnBanner');
+  if (ws.active) {
+    wb.className = 'warn-banner show';
+    document.getElementById('warnText').textContent =
+      `ENGEL İKAZI (${ws.is_loaded ? 'Yüklü' : 'Boş'}): 15 sn kuralı bekleniyor — sesli uyarı aktif`;
+    document.getElementById('warnCountdown').textContent =
+      `${(ws.elapsed_sec || 0).toFixed(1)} / ${(ws.wait_limit_sec || 15).toFixed(0)} sn`;
+    const stamp = `${ws.timestamp}-${ws.elapsed_sec}`;
+    if (stamp !== lastBeepStamp) {
+      lastBeepStamp = stamp;
+      playWarningBeep();
+    }
+  } else {
+    wb.className = 'warn-banner';
+  }
 
   document.getElementById('poseText').textContent =
     `X:${d.pose.x.toFixed(2)} m  Y:${d.pose.y.toFixed(2)} m  Yaw:${d.pose.yaw_deg.toFixed(1)}°`;
@@ -707,47 +665,73 @@ function updateUI(d) {
   document.getElementById('tActive').textContent = fmtTime(d.active_mission_sec);
   document.getElementById('tTotal').textContent = fmtTime(d.total_session_sec);
 
-  document.getElementById('stateBanner').textContent = d.state_name || 'Bekleniyor...';
+  document.getElementById('eSoc').textContent = `%${elec.battery_pct.toFixed(1)}`;
+  document.getElementById('eVolt').textContent = elec.voltage_v.toFixed(1);
+  document.getElementById('eCurr').textContent = elec.current_a.toFixed(1);
+  document.getElementById('ePow').textContent = Math.round(elec.power_w);
+  document.getElementById('kvForkTop').textContent =
+    `Çatal: ${(d.fork_pos_m * 100).toFixed(1)} cm | ${d.is_loaded ? 'Yüklü (75 kg)' : 'Yüksüz'}`;
+
+  document.getElementById('stateBanner').textContent = d.state_name || 'Bekleniyor';
   document.getElementById('taskBadge').textContent = `Görev: ${d.pickup_target} → ${d.dropoff_target}`;
   document.getElementById('kvNode').textContent = `${d.current_node} / ${d.last_qr_id}`;
-  document.getElementById('kvFork').textContent =
-    `${d.is_loaded ? 'YÜKLÜ' : 'YÜKSÜZ'} / ${(d.fork_pos_m * 100).toFixed(1)} cm`;
-  document.getElementById('kvWheels').textContent =
-    `${d.left_wheel_vel.toFixed(1)} / ${d.right_wheel_vel.toFixed(1)} rad/s`;
   document.getElementById('kvObsDist').textContent = `${d.min_obstacle_distance.toFixed(2)} m`;
   document.getElementById('kvCte').textContent = `${(d.cross_track_error_m * 100).toFixed(2)} cm`;
   document.getElementById('kvGoal').textContent =
     `${(d.goal_position_error_m * 100).toFixed(1)} cm / ${d.goal_heading_error_deg.toFixed(1)}°`;
-  document.getElementById('plcLast').textContent = `TX: ${d.last_plc_tx} | RX: ${d.last_plc_rx}`;
+  document.getElementById('kvWheels').textContent =
+    `${d.left_wheel_vel.toFixed(1)} / ${d.right_wheel_vel.toFixed(1)} rad/s`;
+
+  const kvPen = document.getElementById('kvPenalty');
+  kvPen.textContent = pen.total_penalty_points === 0
+    ? '0 puan (İhlal yok)'
+    : `${pen.total_penalty_points} puan (${(pen.events || []).length} olay)`;
+  kvPen.style.color = pen.total_penalty_points === 0 ? '#4ade80' : '#f87171';
+  document.getElementById('plcLast').textContent = `${d.last_plc_rx}`;
 
   manualActive = !!d.manual_switch_active;
-  document.getElementById('modeLbl').textContent = manualActive ? 'Mod: MANUEL' : 'Mod: OTOMATİK';
-  document.getElementById('btnMode').textContent = manualActive ? 'Otomatik Moda Geç' : 'Manuel Moda Geç';
+  document.getElementById('modeLbl').textContent = manualActive ? 'Mod: Manuel' : 'Mod: Otomatik';
+  document.getElementById('btnMode').textContent = manualActive ? 'Otomatik Mod' : 'Manuel Mod';
   document.querySelectorAll('.mbtn').forEach(b => b.disabled = !manualActive);
+
+  // Engel bildirimleri
+  const alerts = d.obstacle_alerts || [];
+  document.getElementById('alertCount').textContent = `${alerts.length} bildirim`;
+  if (alerts.length !== lastAlertCount) {
+    lastAlertCount = alerts.length;
+    const alEl = document.getElementById('alertList');
+    if (alerts.length === 0) {
+      alEl.innerHTML = '<div style="color:#64748b;font-size:11.5px">Henüz engel bildirimi oluşmadı.</div>';
+    } else {
+      alEl.innerHTML = alerts.slice().reverse().map(a => `
+        <div class="alert-item">
+          <img src="data:image/jpeg;base64,${a.image_b64 || ''}" alt="Engel fotoğrafı">
+          <div class="alert-meta">
+            <strong style="color:#fbbf24">${a.title} #${a.alert_id} (${a.timestamp})</strong>
+            <span>Konum: <b>(${a.x.toFixed(2)}, ${a.y.toFixed(2)}) m</b></span>
+            <span>Mesafe: ${a.distance_m.toFixed(2)} m | Durum: ${a.is_loaded ? 'Yüklü' : 'Boş'}</span>
+          </div>
+        </div>
+      `).join('');
+    }
+  }
 
   // RFID tablosu
   const tags = d.rfid_tags || [];
   document.getElementById('rfidCount').textContent = `${tags.length} etiket`;
   const tbody = document.getElementById('rfidTbody');
   if (tags.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="5" style="color:#64748b">Henüz RFID etiketi okunmadı...</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="5" style="color:#64748b">Henüz RFID okunmadı.</td></tr>';
   } else {
-    tbody.innerHTML = tags.slice().reverse().map(t =>
-      `<tr>
-        <td style="color:${t.reader_source === 'sim_rfid' ? '#e879f9' : '#facc15'};font-weight:700">${t.tag_id}</td>
+    tbody.innerHTML = tags.slice().reverse().map(t => `
+      <tr>
+        <td style="color:${t.reader_source === 'istasyon_rfid' ? '#e879f9' : '#facc15'};font-weight:700">${t.tag_id}</td>
+        <td>${t.station || t.active_node}</td>
         <td>(${t.map_x.toFixed(2)}, ${t.map_y.toFixed(2)})</td>
-        <td>${t.active_node} / ${t.active_task}</td>
+        <td>${t.cargo_desc || t.role || '-'}</td>
         <td>${t.read_time_str}</td>
-        <td>${t.read_count}</td>
-      </tr>`
-    ).join('');
-  }
-
-  // PLC günlükleri
-  if (d.plc_logs && d.plc_logs.length > 0) {
-    const el = document.getElementById('plcLog');
-    el.textContent = d.plc_logs.slice(-8).join('\n');
-    el.scrollTop = el.scrollHeight;
+      </tr>
+    `).join('');
   }
 
   renderCanvas();
@@ -768,11 +752,7 @@ async function pollMap() {
     const r = await fetch('/api/map', { cache: 'no-store' });
     if (r.ok) {
       const m = await r.json();
-      if (m.width > 0) {
-        mapData = m;
-        buildMapImage(m);
-        renderCanvas();
-      }
+      if (m.width > 0) { mapData = m; buildMapImage(m); renderCanvas(); }
     }
   } catch (e) {}
 }
@@ -780,44 +760,43 @@ async function pollMap() {
 async function sendRfidTest(forcedId) {
   const tagId = forcedId || document.getElementById('rfidInput').value.trim() || 'RFID-TEST-01';
   await fetch('/api/rfid_test', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ tag_id: tagId, source: 'dashboard_test' })
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tag_id: tagId, source: 'panel_test' })
   });
   pollState();
 }
 
+async function sendObsTest(action) {
+  await fetch('/api/obstacle_test', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action })
+  });
+}
+
 async function sendCtrl(action) {
   await fetch('/api/control', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action })
   });
   pollState();
 }
 
-function toggleMode() {
-  sendCtrl(manualActive ? 'mode_auto' : 'mode_manual');
-}
-
+function toggleMode() { sendCtrl(manualActive ? 'mode_auto' : 'mode_manual'); }
 async function sendManual(vx, wz) {
   await fetch('/api/control', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'manual_vel', vx, wz })
   });
 }
-
 async function sendFork(height) {
   await fetch('/api/control', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'fork_height', height })
   });
 }
 
 window.addEventListener('resize', renderCanvas);
-setInterval(pollState, 200);
+setInterval(pollState, 220);
 setInterval(pollMap, 800);
 pollMap();
 pollState();
@@ -834,7 +813,7 @@ class DashboardWebNode(Node):
         self.declare_parameter('web_host', '0.0.0.0')
         self.declare_parameter('web_port', 8085)
         self.declare_parameter('spawn_x', -5.2)
-        self.declare_parameter('spawn_y', -3.0)
+        self.declare_parameter('spawn_y', -2.15)
         self.declare_parameter('spawn_yaw', 1.57079632679)
 
         self.web_host = str(self.get_parameter('web_host').value)
@@ -866,7 +845,10 @@ class DashboardWebNode(Node):
         self.active_path_pts = []
         self.scan_pts = []
         self.rfid_tags = []
-        self.plc_logs = []
+        self.obstacle_alerts = []
+        self.warning_sound = {'active': False}
+        self.penalties = {'total_penalty_points': 0, 'counts': {}, 'events': []}
+        self.electrical = {'voltage_v': 52.0, 'current_a': 2.4, 'power_w': 125.0, 'battery_pct': 100.0}
         self.map_payload = {'width': 0, 'height': 0, 'resolution': 0.05, 'origin_x': -8.0, 'origin_y': -5.5, 'data_b64': ''}
 
         latched_qos = QoSProfile(
@@ -886,8 +868,11 @@ class DashboardWebNode(Node):
         self.create_subscription(LaserScan, '/scan', self.scan_cb, 10)
         self.create_subscription(Float32, '/safety/min_obstacle_distance', self.obs_dist_cb, 10)
         self.create_subscription(Float64, '/plc_door/cmd_pos', self.door_cb, 10)
-        self.create_subscription(String, '/plc/log', self.plc_log_cb, 20)
         self.create_subscription(String, '/rfid/history_json', self.rfid_cb, latched_qos)
+        self.create_subscription(String, '/safety/obstacle_alert', self.obs_alert_cb, 10)
+        self.create_subscription(String, '/safety/warning_sound', self.warning_cb, 10)
+        self.create_subscription(String, '/safety/penalties', self.penalties_cb, latched_qos)
+        self.create_subscription(String, '/robot/electrical', self.electrical_cb, 10)
 
         self.pub_rfid_raw = self.create_publisher(String, '/rfid/raw_read', 10)
         self.pub_start = self.create_publisher(Bool, '/gui/start_mission', 10)
@@ -903,8 +888,8 @@ class DashboardWebNode(Node):
 
         lan_ip = get_lan_ip()
         self.get_logger().info(
-            f'Canlı Web Kontrol Paneli Başlatıldı -> '
-            f'Yerel: http://localhost:{self.web_port} | Ağ (Laptop/Tablet): http://{lan_ip}:{self.web_port}'
+            f'Web kontrol paneli açık -> Yerel: http://localhost:{self.web_port} | '
+            f'Ağ: http://{lan_ip}:{self.web_port}'
         )
 
     def status_cb(self, msg: RobotStatus):
@@ -912,11 +897,12 @@ class DashboardWebNode(Node):
         with self.lock:
             self.status = msg
             self.active_mission_sec = float(msg.elapsed_time_sec)
+            finished = 'tamamlandı' in (msg.last_plc_rx or '') and msg.state_id == RobotStatus.STATE_IDLE
             if msg.state_id != RobotStatus.STATE_IDLE:
                 if self.session_start_mono is None:
                     self.session_start_mono = now
                 self.total_session_sec = now - self.session_start_mono
-            elif self.session_start_mono is not None and 'tamamlandı (3/3' not in (msg.last_plc_rx or ''):
+            elif self.session_start_mono is not None and not finished:
                 self.total_session_sec = now - self.session_start_mono
 
     def loc_odom_cb(self, msg: Odometry):
@@ -1001,17 +987,45 @@ class DashboardWebNode(Node):
         with self.lock:
             self.door_pos = float(msg.data)
 
-    def plc_log_cb(self, msg: String):
-        with self.lock:
-            self.plc_logs.append(msg.data)
-            if len(self.plc_logs) > 40:
-                self.plc_logs = self.plc_logs[-40:]
-
     def rfid_cb(self, msg: String):
         try:
             data = json.loads(msg.data)
             with self.lock:
                 self.rfid_tags = data.get('tags', [])
+        except Exception:
+            pass
+
+    def obs_alert_cb(self, msg: String):
+        try:
+            al = json.loads(msg.data)
+            with self.lock:
+                self.obstacle_alerts.append(al)
+                if len(self.obstacle_alerts) > 15:
+                    self.obstacle_alerts = self.obstacle_alerts[-15:]
+        except Exception:
+            pass
+
+    def warning_cb(self, msg: String):
+        try:
+            data = json.loads(msg.data)
+            with self.lock:
+                self.warning_sound = data
+        except Exception:
+            pass
+
+    def penalties_cb(self, msg: String):
+        try:
+            data = json.loads(msg.data)
+            with self.lock:
+                self.penalties = data
+        except Exception:
+            pass
+
+    def electrical_cb(self, msg: String):
+        try:
+            data = json.loads(msg.data)
+            with self.lock:
+                self.electrical = data
         except Exception:
             pass
 
@@ -1035,7 +1049,7 @@ class DashboardWebNode(Node):
                 'active_mission_sec': round(self.active_mission_sec, 1),
                 'total_session_sec': round(self.total_session_sec, 1),
                 'state_id': int(st.state_id),
-                'state_name': st.state_name or 'a) Göreve hazır bekleme durumu (idle)',
+                'state_name': st.state_name or 'Göreve hazır bekleme (idle)',
                 'manual_switch_active': bool(st.manual_switch_active),
                 'emergency_stop_active': bool(st.emergency_stop_active),
                 'obstacle_detected': bool(st.obstacle_detected),
@@ -1048,14 +1062,15 @@ class DashboardWebNode(Node):
                 'cross_track_error_m': float(st.cross_track_error_m),
                 'goal_position_error_m': float(st.goal_position_error_m),
                 'goal_heading_error_deg': float(st.goal_heading_error_deg),
-                'plc_connected': bool(st.plc_connected),
-                'last_plc_tx': st.last_plc_tx or '-',
                 'last_plc_rx': st.last_plc_rx or '-',
                 'trail': list(self.trail_pts),
                 'active_path': list(self.active_path_pts),
                 'scan_pts': list(self.scan_pts),
                 'rfid_tags': list(self.rfid_tags),
-                'plc_logs': list(self.plc_logs[-15:]),
+                'obstacle_alerts': list(self.obstacle_alerts),
+                'warning_sound': dict(self.warning_sound),
+                'penalties': dict(self.penalties),
+                'electrical': dict(self.electrical),
             }
 
     def handle_control(self, data: dict):
@@ -1082,9 +1097,39 @@ class DashboardWebNode(Node):
 
     def handle_rfid_test(self, data: dict):
         tag_id = str(data.get('tag_id', 'RFID-TEST-01')).strip() or 'RFID-TEST-01'
-        source = str(data.get('source', 'dashboard_test')).strip() or 'dashboard_test'
-        payload = json.dumps({'tag_id': tag_id, 'source': source}, ensure_ascii=False)
-        self.pub_rfid_raw.publish(String(data=payload))
+        source = str(data.get('source', 'panel_test')).strip() or 'panel_test'
+        self.pub_rfid_raw.publish(String(data=json.dumps({'tag_id': tag_id, 'source': source}, ensure_ascii=False)))
+
+    def handle_obstacle_test(self, data: dict):
+        action = str(data.get('action', '')).strip()
+        if action == 'spawn':
+            with self.lock:
+                rx, ry, ryaw = self.pose_x, self.pose_y, self.pose_yaw
+            ox = rx + 0.85 * math.cos(ryaw)
+            oy = ry + 0.85 * math.sin(ryaw)
+            sdf = (
+                '<sdf version="1.8"><model name="panel_test_obstacle"><static>true</static>'
+                f'<pose>{ox:.3f} {oy:.3f} 0.40 0 0 0</pose>'
+                '<link name="link"><collision name="c"><geometry><box><size>0.28 0.45 0.80</size></box></geometry></collision>'
+                '<visual name="v"><geometry><box><size>0.28 0.45 0.80</size></box></geometry>'
+                '<material><ambient>0.95 0.78 0.05 1</ambient><diffuse>0.95 0.78 0.05 1</diffuse></material></visual>'
+                '</link></model></sdf>'
+            )
+            subprocess.Popen(
+                ['ign', 'service', '-s', '/world/teknofest_factory/create',
+                 '--reqtype', 'ignition.msgs.EntityFactory',
+                 '--reptype', 'ignition.msgs.Boolean',
+                 '--timeout', '3000', '--req', f"sdf: '{sdf}'"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
+        elif action == 'remove':
+            subprocess.Popen(
+                ['ign', 'service', '-s', '/world/teknofest_factory/remove',
+                 '--reqtype', 'ignition.msgs.Entity',
+                 '--reptype', 'ignition.msgs.Boolean',
+                 '--timeout', '3000', '--req', 'name: "panel_test_obstacle", type: MODEL'],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
 
     def _run_http_server(self):
         node_ref = self
@@ -1130,6 +1175,9 @@ class DashboardWebNode(Node):
                 if self.path.startswith('/api/rfid_test'):
                     node_ref.handle_rfid_test(data)
                     self._send_json({'ok': True})
+                elif self.path.startswith('/api/obstacle_test'):
+                    node_ref.handle_obstacle_test(data)
+                    self._send_json({'ok': True})
                 elif self.path.startswith('/api/control'):
                     node_ref.handle_control(data)
                     self._send_json({'ok': True})
@@ -1142,7 +1190,7 @@ class DashboardWebNode(Node):
             self.httpd = ThreadingHTTPServer((self.web_host, self.web_port), Handler)
             self.httpd.serve_forever()
         except Exception as exc:
-            self.get_logger().error(f'Web kontrol paneli sunucu hatası: {exc}')
+            self.get_logger().error(f'Web panel sunucu hatası: {exc}')
 
     def shutdown_http(self):
         if self.httpd is not None:

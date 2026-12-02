@@ -1,0 +1,51 @@
+# Yükleme ve Boşaltma İstasyonu RFID Etiket Tanımları
+# Yarışma günü bildirilecek güncel etiket ID ve özellikleri buradan veya
+# /rfid/update_metadata topic'i üzerinden çalışma anında güncellenebilir.
+
+tags:
+  - tag_id: "RFID-ST-START"
+    station: "START_PICK"
+    role: "pickup"
+    target_station: "C"
+    load_kg: 75.0
+    cargo_desc: "50 kg yük + 25 kg platform (Hedef: C)"
+    x: -5.20
+    y: -2.87
+
+  - tag_id: "RFID-ST-A"
+    station: "A"
+    role: "station"
+    target_station: ""
+    load_kg: 0.0
+    cargo_desc: "İstasyon A platform noktası"
+    x: -5.20
+    y: 2.50
+
+  - tag_id: "RFID-ST-B"
+    station: "B"
+    role: "pickup"
+    target_station: "D"
+    load_kg: 75.0
+    cargo_desc: "50 kg yük + 25 kg platform (Hedef: D)"
+    x: -3.60
+    y: 2.20
+
+  - tag_id: "RFID-ST-C"
+    station: "C"
+    role: "dropoff"
+    accepted_from: ["START_PICK"]
+    target_station: "C"
+    load_kg: 0.0
+    cargo_desc: "İstasyon C işaretli boşaltma alanı"
+    x: 5.20
+    y: 2.20
+
+  - tag_id: "RFID-ST-D"
+    station: "D"
+    role: "dropoff"
+    accepted_from: ["B"]
+    target_station: "D"
+    load_kg: 0.0
+    cargo_desc: "İstasyon D işaretli boşaltma alanı"
+    x: 5.20
+    y: -3.20

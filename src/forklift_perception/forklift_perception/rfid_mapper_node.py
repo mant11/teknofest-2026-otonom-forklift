@@ -1,26 +1,23 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TEKNOFEST 2026 Sanayide Robotik Uygulamalar Yarışması
-RFID Etiket Okuma, Harita Konum Eşleme ve Kalıcı İşaretçi (MarkerArray) Düğümü
+İstasyon RFID Etiket Okuyucu ve Harita İşleyici Düğümü
 
-Özellikler:
-- /rfid/raw_read (std_msgs/String) üzerinden düz metin ("RFID_101") veya JSON
-  ({"tag_id":"RFID_101","source":"serial"}) formatında okuma kabul eder.
-- İsteğe bağlı seri port (USB RFID okuyucu) desteği (serial_port parametresi doluysa).
-- İsteğe bağlı simülasyon RFID transponderları (enable_sim_rfid_tags:=true) ile
-  forklift parkurdaki önemli noktalardan geçerken otomatik RFID okuması üretir.
-- Her okunan RFID etiketini robotun o andaki harita koordinatı (x, y), aktif görev,
-  aktif düğüm ve zaman damgasıyla eşleştirir.
-- /rfid/detection (RfidDetection), /rfid/markers (MarkerArray) ve /rfid/history_json
-  (String) topic'lerine kalıcı olarak yayınlar.
+- Yalnızca yükleme/boşaltma istasyonlarındaki RFID etiketlerini dış konfigürasyondan
+  (rfid_tags.yaml) yükler; /rfid/update_metadata üzerinden çalışma anında güncellenebilir.
+- /rfid/raw_read topic'i, isteğe bağlı seri port veya simülasyon transponderı ile
+  okunan her etiketi robotun o andaki harita (x, y) koordinatıyla eşler.
+- /rfid/detection, /rfid/markers (kalıcı RViz işaretçisi) ve /rfid/history_json yayınlar.
 """
 
 import json
 import math
+import os
 import threading
 import time
+import yaml
 import rclpy
+from ament_index_python.packages import get_package_share_directory
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
@@ -37,34 +34,23 @@ def euler_from_quaternion(qx: float, qy: float, qz: float, qw: float) -> float:
 
 
 class RfidMapperNode(Node):
-    # Simülasyon parkurundaki sanal RFID transponder konumları (World/Map koordinatları)
-    SIM_TRANSPONDERS = {
-        'RFID-START-00': (-5.20, -3.00),
-        'RFID-A1-101':   (-5.20,  2.50),
-        'RFID-A2-102':   (-3.60,  2.50),
-        'RFID-A3-103':   (-2.00,  2.50),
-        'RFID-GATE-Q5':  (-1.30, -1.00),
-        'RFID-GATE-Q6':  ( 1.30, -1.00),
-        'RFID-B1-201':   ( 5.20,  2.20),
-        'RFID-B2-202':   ( 5.20, -1.00),
-        'RFID-B3-203':   ( 5.20, -3.20),
-    }
-
     def __init__(self):
         super().__init__('rfid_mapper_node')
 
         self.declare_parameter('enable_sim_rfid_tags', True)
-        self.declare_parameter('sim_read_radius_m', 0.38)
-        self.declare_parameter('sim_cooldown_sec', 18.0)
+        self.declare_parameter('sim_read_radius_m', 0.45)
+        self.declare_parameter('sim_cooldown_sec', 14.0)
+        self.declare_parameter('rfid_config_file', '')
         self.declare_parameter('serial_port', '')
         self.declare_parameter('serial_baud', 9600)
         self.declare_parameter('spawn_x', -5.2)
-        self.declare_parameter('spawn_y', -3.0)
+        self.declare_parameter('spawn_y', -2.15)
         self.declare_parameter('spawn_yaw', 1.57079632679)
 
         self.enable_sim_tags = bool(self.get_parameter('enable_sim_rfid_tags').value)
         self.sim_radius = float(self.get_parameter('sim_read_radius_m').value)
         self.sim_cooldown = float(self.get_parameter('sim_cooldown_sec').value)
+        self.rfid_config_file = str(self.get_parameter('rfid_config_file').value).strip()
         self.serial_port = str(self.get_parameter('serial_port').value).strip()
         self.serial_baud = int(self.get_parameter('serial_baud').value)
         self.spawn_x = float(self.get_parameter('spawn_x').value)
@@ -81,11 +67,13 @@ class RfidMapperNode(Node):
         self.active_task = '-'
         self.start_wall = time.monotonic()
 
-        # Kalıcı RFID harita kayıtları: tag_id -> dict
         self.lock = threading.Lock()
-        self.tag_records = {}
+        self.tag_catalog = {}   # tag_id -> metadata dict (station, role, target_station, load_kg, cargo_desc, x, y)
+        self.tag_records = {}   # tag_id -> okunmuş kalıcı harita kaydı
         self.read_log = []
         self.sim_last_read = {}
+
+        self._load_tag_catalog()
 
         latched_qos = QoSProfile(
             history=HistoryPolicy.KEEP_LAST,
@@ -99,6 +87,7 @@ class RfidMapperNode(Node):
         self.pub_history = self.create_publisher(String, '/rfid/history_json', latched_qos)
 
         self.sub_raw = self.create_subscription(String, '/rfid/raw_read', self.raw_read_cb, 20)
+        self.sub_meta = self.create_subscription(String, '/rfid/update_metadata', self.update_meta_cb, 10)
         self.sub_loc = self.create_subscription(Odometry, '/localization/odom', self.loc_odom_cb, 20)
         self.sub_odom = self.create_subscription(Odometry, '/diff_drive_controller/odom', self.odom_cb, 20)
         self.sub_status = self.create_subscription(RobotStatus, '/robot/status', self.status_cb, 10)
@@ -111,10 +100,64 @@ class RfidMapperNode(Node):
             self.serial_thread.start()
 
         self.get_logger().info(
-            f'RFID Harita İşleyici Düğümü Aktif '
-            f'(Simülasyon Etiketleri: {"AÇIK" if self.enable_sim_tags else "KAPALI"} | '
-            f'Giriş Topic: /rfid/raw_read | Marker: /rfid/markers).'
+            f'İstasyon RFID düğümü hazır ({len(self.tag_catalog)} istasyon etiketi yüklendi, '
+            f'simülasyon: {"açık" if self.enable_sim_tags else "kapalı"}).'
         )
+
+    def _load_tag_catalog(self):
+        cfg_path = self.rfid_config_file
+        if not cfg_path:
+            try:
+                cfg_path = os.path.join(
+                    get_package_share_directory('forklift_bringup'),
+                    'config', 'rfid_tags.yaml'
+                )
+            except Exception:
+                cfg_path = ''
+        if cfg_path and os.path.isfile(cfg_path):
+            try:
+                with open(cfg_path, 'r', encoding='utf-8') as f:
+                    data = yaml.safe_load(f) or {}
+                for item in data.get('tags', []):
+                    tid = str(item.get('tag_id', '')).strip()
+                    if tid:
+                        self.tag_catalog[tid] = dict(item)
+                return
+            except Exception as exc:
+                self.get_logger().warn(f'RFID konfigürasyonu okunamadı ({cfg_path}): {exc}')
+
+        # Yedek varsayılan istasyon etiketleri
+        defaults = [
+            {'tag_id': 'RFID-ST-START', 'station': 'START_PICK', 'role': 'pickup', 'target_station': 'C', 'load_kg': 75.0, 'cargo_desc': '50 kg yük + 25 kg platform', 'x': -5.20, 'y': -2.87},
+            {'tag_id': 'RFID-ST-A',     'station': 'A',          'role': 'station', 'target_station': '',  'load_kg': 0.0,  'cargo_desc': 'İstasyon A', 'x': -5.20, 'y': 2.50},
+            {'tag_id': 'RFID-ST-B',     'station': 'B',          'role': 'pickup', 'target_station': 'D', 'load_kg': 75.0, 'cargo_desc': '50 kg yük + 25 kg platform', 'x': -3.60, 'y': 2.20},
+            {'tag_id': 'RFID-ST-C',     'station': 'C',          'role': 'dropoff', 'target_station': 'C', 'load_kg': 0.0, 'cargo_desc': 'İstasyon C boşaltma', 'x': 5.20, 'y': 2.20},
+            {'tag_id': 'RFID-ST-D',     'station': 'D',          'role': 'dropoff', 'target_station': 'D', 'load_kg': 0.0, 'cargo_desc': 'İstasyon D boşaltma', 'x': 5.20, 'y': -3.20},
+        ]
+        for item in defaults:
+            self.tag_catalog[item['tag_id']] = item
+
+    def update_meta_cb(self, msg: String):
+        """Çalışma anında RFID etiket özelliklerini güncelleme (JSON)."""
+        try:
+            payload = json.loads(msg.data)
+            items = payload if isinstance(payload, list) else [payload]
+            with self.lock:
+                for item in items:
+                    tid = str(item.get('tag_id', '')).strip()
+                    if not tid:
+                        continue
+                    existing = self.tag_catalog.get(tid, {'tag_id': tid})
+                    existing.update(item)
+                    self.tag_catalog[tid] = existing
+                    if tid in self.tag_records:
+                        for k in ('station', 'role', 'target_station', 'load_kg', 'cargo_desc'):
+                            if k in existing:
+                                self.tag_records[tid][k] = existing[k]
+            self.get_logger().info(f'RFID etiket özellikleri güncellendi ({len(items)} kayıt).')
+            self.publish_persistent_state()
+        except Exception as exc:
+            self.get_logger().warn(f'RFID özellik güncellemesi geçersiz JSON: {exc}')
 
     def loc_odom_cb(self, msg: Odometry):
         self.loc_odom_received = True
@@ -142,7 +185,7 @@ class RfidMapperNode(Node):
         self.active_node = msg.current_node if msg.current_node else 'START'
         p = msg.current_pickup_target or '-'
         d = msg.current_dropoff_target or '-'
-        self.active_task = f'{p} -> {d}' if (p != '-' and d != '-') else 'BEKLEME'
+        self.active_task = f'{p} -> {d}' if (p != '-' and d != '-') else (p if p != '-' else 'BEKLEME')
 
     def raw_read_cb(self, msg: String):
         raw = msg.data.strip()
@@ -150,44 +193,52 @@ class RfidMapperNode(Node):
             return
         tag_id = raw
         source = 'topic'
+        extra_meta = {}
         if raw.startswith('{'):
             try:
                 parsed = json.loads(raw)
                 tag_id = str(parsed.get('tag_id', '')).strip()
                 source = str(parsed.get('source', 'topic')).strip() or 'topic'
+                extra_meta = {k: v for k, v in parsed.items() if k not in ('tag_id', 'source')}
             except Exception:
                 pass
         if tag_id:
-            self.record_rfid_read(tag_id, source)
+            self.record_rfid_read(tag_id, source, extra_meta)
 
     def sim_rfid_check_cb(self):
         if not self.enable_sim_tags or not self.pose_ready:
             return
         now = time.monotonic()
-        for tag_id, (tx, ty) in self.SIM_TRANSPONDERS.items():
+        with self.lock:
+            catalog_items = list(self.tag_catalog.items())
+        for tag_id, meta in catalog_items:
+            if 'x' not in meta or 'y' not in meta:
+                continue
+            tx = float(meta['x'])
+            ty = float(meta['y'])
             if math.hypot(self.robot_x - tx, self.robot_y - ty) <= self.sim_radius:
                 last_t = self.sim_last_read.get(tag_id, -1e9)
                 if (now - last_t) >= self.sim_cooldown:
                     self.sim_last_read[tag_id] = now
-                    self.record_rfid_read(tag_id, 'sim_rfid')
+                    self.record_rfid_read(tag_id, 'istasyon_rfid')
 
     def _serial_reader_loop(self):
         try:
             import serial  # type: ignore
         except ImportError:
-            self.get_logger().warn('pyserial kurulu değil; seri port RFID okuyucu devre dışı.')
+            self.get_logger().warn('pyserial bulunamadı; seri RFID okuyucu kapalı.')
             return
         try:
             with serial.Serial(self.serial_port, self.serial_baud, timeout=1.0) as ser:
-                self.get_logger().info(f'Seri RFID okuyucu bağlandı: {self.serial_port} @ {self.serial_baud}')
+                self.get_logger().info(f'Seri RFID okuyucu bağlı: {self.serial_port} ({self.serial_baud})')
                 while rclpy.ok():
                     line = ser.readline().decode('utf-8', errors='ignore').strip()
                     if line:
-                        self.record_rfid_read(line, 'serial')
+                        self.record_rfid_read(line, 'seri_okuyucu')
         except Exception as exc:
-            self.get_logger().warn(f'Seri RFID okuyucu hatası ({self.serial_port}): {exc}')
+            self.get_logger().warn(f'Seri RFID okuyucu hatası: {exc}')
 
-    def record_rfid_read(self, tag_id: str, source: str):
+    def record_rfid_read(self, tag_id: str, source: str, extra_meta=None):
         now_ros = self.get_clock().now().to_msg()
         elapsed = float(time.monotonic() - self.start_wall)
         wall_str = time.strftime('%H:%M:%S')
@@ -197,25 +248,26 @@ class RfidMapperNode(Node):
         node_name = self.active_node
         task_name = self.active_task
 
-        det = RfidDetection()
-        det.header.stamp = now_ros
-        det.header.frame_id = 'map'
-        det.tag_id = tag_id
-        det.reader_source = source
-        det.active_node = node_name
-        det.active_task = task_name
-        det.map_x = rx
-        det.map_y = ry
-        det.map_yaw = ryaw
-        det.read_time_sec = elapsed
-        self.pub_detection.publish(det)
-
         with self.lock:
+            meta = dict(self.tag_catalog.get(tag_id, {}))
+            if extra_meta:
+                meta.update(extra_meta)
+            station = str(meta.get('station', node_name))
+            role = str(meta.get('role', 'test'))
+            target_station = str(meta.get('target_station', ''))
+            load_kg = float(meta.get('load_kg', 0.0))
+            cargo_desc = str(meta.get('cargo_desc', 'Harici/test etiketi'))
+
             prev = self.tag_records.get(tag_id)
             count = (prev['read_count'] + 1) if prev else 1
             entry = {
                 'tag_id': tag_id,
                 'reader_source': source,
+                'station': station,
+                'role': role,
+                'target_station': target_station,
+                'load_kg': load_kg,
+                'cargo_desc': cargo_desc,
                 'active_node': node_name,
                 'active_task': task_name,
                 'map_x': round(rx, 3),
@@ -231,9 +283,22 @@ class RfidMapperNode(Node):
             if len(self.read_log) > 80:
                 self.read_log = self.read_log[-80:]
 
+        det = RfidDetection()
+        det.header.stamp = now_ros
+        det.header.frame_id = 'map'
+        det.tag_id = tag_id
+        det.reader_source = source
+        det.active_node = station
+        det.active_task = f'{role}:{target_station}' if target_station else task_name
+        det.map_x = rx
+        det.map_y = ry
+        det.map_yaw = ryaw
+        det.read_time_sec = elapsed
+        self.pub_detection.publish(det)
+
         self.get_logger().info(
-            f'[RFID OKUNDU] ID: {tag_id} | Kaynak: {source} | Harita: ({rx:.2f}, {ry:.2f}) m | '
-            f'Düğüm: {node_name} | Görev: {task_name}'
+            f'RFID okundu: {tag_id} | İstasyon: {station} ({role}) | '
+            f'Konum: ({rx:.2f}, {ry:.2f}) m | Özellik: {cargo_desc}'
         )
         self.publish_persistent_state()
 
@@ -242,11 +307,10 @@ class RfidMapperNode(Node):
         with self.lock:
             tags = list(self.tag_records.values())
             logs = list(self.read_log)
+            catalog = list(self.tag_catalog.values())
 
-        # 1) Kalıcı RViz2 MarkerArray (/rfid/markers)
         ma = MarkerArray()
         for idx, t in enumerate(tags):
-            # Silindir işaretçi pini
             pin = Marker()
             pin.header.frame_id = 'map'
             pin.header.stamp = now_ros
@@ -258,16 +322,15 @@ class RfidMapperNode(Node):
             pin.pose.position.y = float(t['map_y'])
             pin.pose.position.z = 0.12
             pin.pose.orientation.w = 1.0
-            pin.scale.x = 0.22
-            pin.scale.y = 0.22
+            pin.scale.x = 0.24
+            pin.scale.y = 0.24
             pin.scale.z = 0.24
-            if t['reader_source'] == 'sim_rfid':
-                pin.color.r, pin.color.g, pin.color.b, pin.color.a = 0.95, 0.25, 0.85, 0.92
+            if t['reader_source'] == 'istasyon_rfid':
+                pin.color.r, pin.color.g, pin.color.b, pin.color.a = 0.92, 0.28, 0.88, 0.94
             else:
                 pin.color.r, pin.color.g, pin.color.b, pin.color.a = 1.0, 0.78, 0.08, 0.96
             ma.markers.append(pin)
 
-            # Metin etiketi
             lbl = Marker()
             lbl.header.frame_id = 'map'
             lbl.header.stamp = now_ros
@@ -277,17 +340,16 @@ class RfidMapperNode(Node):
             lbl.action = Marker.ADD
             lbl.pose.position.x = float(t['map_x'])
             lbl.pose.position.y = float(t['map_y'])
-            lbl.pose.position.z = 0.45
+            lbl.pose.position.z = 0.48
             lbl.pose.orientation.w = 1.0
             lbl.scale.z = 0.22
             lbl.color.r, lbl.color.g, lbl.color.b, lbl.color.a = 1.0, 1.0, 1.0, 1.0
-            lbl.text = f"{t['tag_id']}\n({t['map_x']:.2f}, {t['map_y']:.2f})"
+            lbl.text = f"{t['tag_id']} [{t['station']}]\n({t['map_x']:.2f}, {t['map_y']:.2f})"
             ma.markers.append(lbl)
 
         self.pub_markers.publish(ma)
 
-        # 2) Kontrol Paneli için JSON geçmişi (/rfid/history_json)
-        payload = json.dumps({'tags': tags, 'log': logs[-30:]}, ensure_ascii=False)
+        payload = json.dumps({'tags': tags, 'log': logs[-30:], 'catalog': catalog}, ensure_ascii=False)
         msg = String()
         msg.data = payload
         self.pub_history.publish(msg)

@@ -22,6 +22,7 @@ setup(
             'obstacle_monitor_node = forklift_perception.obstacle_monitor_node:main',
             'live_map_builder_node = forklift_perception.live_map_builder_node:main',
             'rfid_mapper_node = forklift_perception.rfid_mapper_node:main',
+            'safety_auditor_node = forklift_perception.safety_auditor_node:main',
         ],
     },
 )

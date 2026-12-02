@@ -44,7 +44,7 @@ def generate_launch_description():
         }],
     )
 
-    # 3) Forklift Otonom Mobil Robotu Başlangıç Alanına (-5.2, -3.0, yaw=90 deg) Spawn Et
+    # 3) Forklifti başlangıç alanına (-5.2, -2.15, yaw=90 deg) yerleştir
     node_spawn = Node(
         package='ros_gz_sim',
         executable='create',
@@ -53,7 +53,7 @@ def generate_launch_description():
             '-topic', 'robot_description',
             '-name', 'teknofest_forklift',
             '-x', '-5.2',
-            '-y', '-3.0',
+            '-y', '-2.15',
             '-z', '0.05',
             '-Y', '1.57079632679',
         ],

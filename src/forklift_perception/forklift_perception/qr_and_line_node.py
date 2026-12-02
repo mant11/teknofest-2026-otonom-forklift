@@ -34,7 +34,7 @@ class QrAndLineNode(Node):
 
         self.declare_parameter('qr_size_m', 0.18)
         self.declare_parameter('spawn_x', -5.2)
-        self.declare_parameter('spawn_y', -3.0)
+        self.declare_parameter('spawn_y', -2.15)
         self.declare_parameter('spawn_yaw', 1.57079632679)
         self.declare_parameter('hsv_lower', [85, 70, 70])
         self.declare_parameter('hsv_upper', [125, 255, 255])
@@ -48,7 +48,7 @@ class QrAndLineNode(Node):
 
         # Şekil-1'deki 9 adet QR Kodun Fabrika (World/Map) Koordinatları
         self.qr_landmarks = {
-            'q1': (-5.20, -2.00, 1.570796),
+            'q1': (-5.20, -1.55, 1.570796),
             'q2': (-5.20,  1.00, 1.570796),
             'q3': (-3.60,  1.00, 1.570796),
             'q4': (-2.00,  1.00, 1.570796),

@@ -1,23 +1,22 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TEKNOFEST 2026 Sanayide Robotik Uygulamalar Yarışması
-Madde 3.1.1-6: Rota üzerinde bir engelle karşılaşması durumunda forklift otonom
-robot güvenli bir mesafede durabilmeli ve engele çarpmamalıdır. Engelden kaçınarak
-görevi tamamlaması beklenmemektedir. Engel ortadan kaldırıldığında görevine devam etmelidir.
+2B LiDAR Yön Duyarlı Engel Algılama, Yavaşlama ve Yan Boşluk Düğümü
 
-Düzeltme & İyileştirme:
-- Hareket yönüne duyarlı (+X ileri koridor / -X geri manevra) sektör taraması
-- Palet alma/bırakma son yanaşma fazında paletin engel sanılmasını önleyen maskeleme
-- LiDAR veri kesintisi (watchdog timeout) güvenlik koruması
+- Ön tampondan itibaren 0.18 m koruma sınırı ile kör bölge bırakmaz.
+- slow_distance_m (1.20 m) içinde yavaşlama (/safety/obstacle_slow),
+  stop_distance_m (0.55 m) içinde güvenli duruş (/safety/obstacle_stop) üretir.
+- Sol/sağ yan koridor boşluklarını /safety/side_clearances üzerinden yayınlayarak
+  15 sn sonrası engelin etrafından güvenli dolaşma yönünün seçilmesini sağlar.
 """
 
 import math
 import time
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from sensor_msgs.msg import LaserScan
-from geometry_msgs.msg import Twist
+from geometry_msgs.msg import Twist, Vector3
 from std_msgs.msg import Bool, Float32
 from forklift_interfaces.msg import RobotStatus
 
@@ -28,7 +27,8 @@ class ObstacleMonitorNode(Node):
 
         self.declare_parameter('stop_distance_m', 0.55)
         self.declare_parameter('resume_distance_m', 0.65)
-        self.declare_parameter('front_half_angle_deg', 30.0)
+        self.declare_parameter('slow_distance_m', 1.20)
+        self.declare_parameter('front_half_angle_deg', 28.0)
         self.declare_parameter('rear_half_angle_deg', 25.0)
         self.declare_parameter('min_valid_range_m', 0.18)
         self.declare_parameter('rear_mask_range_m', 1.15)
@@ -36,6 +36,7 @@ class ObstacleMonitorNode(Node):
 
         self.stop_distance_m = float(self.get_parameter('stop_distance_m').value)
         self.resume_distance_m = float(self.get_parameter('resume_distance_m').value)
+        self.slow_distance_m = float(self.get_parameter('slow_distance_m').value)
         self.front_half_rad = math.radians(float(self.get_parameter('front_half_angle_deg').value))
         self.rear_half_rad = math.radians(float(self.get_parameter('rear_half_angle_deg').value))
         self.min_valid_range_m = float(self.get_parameter('min_valid_range_m').value)
@@ -43,6 +44,7 @@ class ObstacleMonitorNode(Node):
         self.scan_timeout_sec = float(self.get_parameter('scan_timeout_sec').value)
 
         self.obstacle_active = False
+        self.slow_active = False
         self.current_vx = 0.0
         self.is_loaded = False
         self.scan_received = False
@@ -55,13 +57,15 @@ class ObstacleMonitorNode(Node):
             RobotStatus, '/robot/status', self.status_cb, 10)
 
         self.pub_stop = self.create_publisher(Bool, '/safety/obstacle_stop', 10)
+        self.pub_slow = self.create_publisher(Bool, '/safety/obstacle_slow', 10)
         self.pub_dist = self.create_publisher(Float32, '/safety/min_obstacle_distance', 10)
+        self.pub_sides = self.create_publisher(Vector3, '/safety/side_clearances', 10)
 
         self.watchdog_timer = self.create_timer(0.25, self.watchdog_cb)
 
         self.get_logger().info(
-            f'LiDAR Yön Duyarlı Engel Algılama ve Güvenli Duruş Düğümü Aktif '
-            f'(Durma Mesafesi: {self.stop_distance_m:.2f} m).'
+            f'LiDAR engel izleme hazır (yavaşlama: {self.slow_distance_m:.2f} m, '
+            f'durma: {self.stop_distance_m:.2f} m, min menzil: {self.min_valid_range_m:.2f} m).'
         )
 
     def cmd_cb(self, msg: Twist):
@@ -73,17 +77,22 @@ class ObstacleMonitorNode(Node):
     def watchdog_cb(self):
         if (time.monotonic() - self.last_scan_time) > self.scan_timeout_sec:
             if not self.obstacle_active:
-                self.get_logger().error('[SENSÖR ZAMAN AŞIMI] /scan verisi kesildi! Güvenli duruş aktif.')
+                self.get_logger().error('LiDAR verisi kesildi, güvenli duruş devreye alındı.')
                 self.obstacle_active = True
-            stop_msg = Bool()
-            stop_msg.data = True
-            self.pub_stop.publish(stop_msg)
+            self.pub_stop.publish(Bool(data=True))
 
     def scan_cb(self, msg: LaserScan):
         self.scan_received = True
         self.last_scan_time = time.monotonic()
+
         min_active_dist = float('inf')
+        min_front_dist = float('inf')
+        min_left_dist = float('inf')
+        min_right_dist = float('inf')
         checking_reverse = (self.current_vx < -0.02) and (not self.is_loaded)
+
+        left_min_rad = math.radians(35.0)
+        left_max_rad = math.radians(105.0)
 
         for i, r in enumerate(msg.ranges):
             if not math.isfinite(r) or r < self.min_valid_range_m or r > msg.range_max:
@@ -91,39 +100,46 @@ class ObstacleMonitorNode(Node):
 
             angle = msg.angle_min + i * msg.angle_increment
 
+            if abs(angle) <= self.front_half_rad and r < min_front_dist:
+                min_front_dist = r
+
+            if left_min_rad <= angle <= left_max_rad and r < min_left_dist:
+                min_left_dist = r
+            elif -left_max_rad <= angle <= -left_min_rad and r < min_right_dist:
+                min_right_dist = r
+
             if not checking_reverse:
-                # İleri (+X) hareket konisi (-front_half_rad .. +front_half_rad)
-                if abs(angle) <= self.front_half_rad:
-                    if r < min_active_dist:
-                        min_active_dist = r
+                if abs(angle) <= self.front_half_rad and r < min_active_dist:
+                    min_active_dist = r
             else:
-                # Geri (-X) hareket konisi (çatal ve asansör dikmeleri rear_mask_range_m ile maskelenir)
                 angle_from_rear = abs(math.atan2(math.sin(angle - math.pi), math.cos(angle - math.pi)))
                 if angle_from_rear <= self.rear_half_rad and r > self.rear_mask_range_m:
                     eff_dist = r - 0.65
                     if eff_dist < min_active_dist:
                         min_active_dist = eff_dist
 
-        # Histerezisli engel duruş/devam kararı (Madde 3.1.1-6)
         if not self.obstacle_active and min_active_dist <= self.stop_distance_m:
             self.obstacle_active = True
             self.get_logger().warn(
-                f'[GÜVENLİ DURUŞ] Rota üzerinde engel algılandı! Mesafe: {min_active_dist:.2f} m. '
-                'Engel kaldırılana kadar bekleniyor...'
+                f'Yol üzerinde engel algılandı ({min_active_dist:.2f} m), araç durduruldu.'
             )
         elif self.obstacle_active and min_active_dist >= self.resume_distance_m:
             self.obstacle_active = False
             self.get_logger().info(
-                f'[DEVAM] Engel ortadan kaldırıldı (Mesafe: {min_active_dist:.2f} m). Göreve devam ediliyor.'
+                f'Engel önünden açıldı ({min_active_dist:.2f} m), sürüşe devam ediliyor.'
             )
 
-        stop_msg = Bool()
-        stop_msg.data = self.obstacle_active
-        self.pub_stop.publish(stop_msg)
+        self.slow_active = (not self.obstacle_active) and (min_active_dist <= self.slow_distance_m)
 
-        dist_msg = Float32()
-        dist_msg.data = float(min_active_dist if math.isfinite(min_active_dist) else 15.0)
-        self.pub_dist.publish(dist_msg)
+        self.pub_stop.publish(Bool(data=self.obstacle_active))
+        self.pub_slow.publish(Bool(data=self.slow_active))
+        self.pub_dist.publish(Float32(data=float(min_active_dist if math.isfinite(min_active_dist) else 15.0)))
+
+        sides = Vector3()
+        sides.x = float(min_left_dist if math.isfinite(min_left_dist) else 15.0)
+        sides.y = float(min_right_dist if math.isfinite(min_right_dist) else 15.0)
+        sides.z = float(min_front_dist if math.isfinite(min_front_dist) else 15.0)
+        self.pub_sides.publish(sides)
 
 
 def main(args=None):
@@ -131,7 +147,7 @@ def main(args=None):
     node = ObstacleMonitorNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()

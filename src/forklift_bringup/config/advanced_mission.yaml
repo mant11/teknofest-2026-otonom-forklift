@@ -1,0 +1,30 @@
+# İleri Seviye Sıralanabilir Görev Akışı Konfigürasyonu
+# Takımlar istasyon sırasını ve adımları kod değiştirmeden buradan güncelleyebilir.
+
+scenario_name: "İleri Seviye A-B-C-D Çoklu Görev Akışı"
+rated_payload_kg: 75.0
+platform_mass_kg: 25.0
+cargo_mass_kg: 50.0
+
+# Sıralı görev adımları:
+# action:
+#   visit   -> istasyona git (yük alma/bırakma yapmadan geç)
+#   pickup  -> istasyona yanaş, RFID doğrula, yükü kaldır
+#   dropoff -> istasyona yanaş, RFID hedef eşleşmesini doğrula, yükü bırak
+steps:
+  # 1. Aşama: Yüksüz keşif ve doğrulama turu (Başlangıç -> A -> B -> C -> D -> Başlangıç)
+  - {stage: 1, label: "Aşama 1: A İstasyonu Ziyareti",   action: "visit",   station: "A"}
+  - {stage: 1, label: "Aşama 1: B İstasyonu Ziyareti",   action: "visit",   station: "B_VISIT"}
+  - {stage: 1, label: "Aşama 1: C İstasyonu Ziyareti",   action: "visit",   station: "C"}
+  - {stage: 1, label: "Aşama 1: D İstasyonu Ziyareti",   action: "visit",   station: "D"}
+  - {stage: 1, label: "Aşama 1: Başlangıç Dönüşü",       action: "visit",   station: "START"}
+
+  # 2. Aşama: Başlangıç'tan yük al -> A'dan geç (bırakmadan) -> C'de bırak
+  - {stage: 2, label: "Aşama 2: Başlangıçtan Yük Alma",  action: "pickup",  station: "START_PICK", expected_dropoff: "C", expected_rfid: "RFID-ST-START"}
+  - {stage: 2, label: "Aşama 2: A İstasyonundan Geçiş",  action: "visit",   station: "A"}
+  - {stage: 2, label: "Aşama 2: C İstasyonuna Bırakma",  action: "dropoff", station: "C",          expected_rfid: "RFID-ST-C"}
+
+  # 3. Aşama: Yüksüz B'ye git -> B'den yük al -> D'de bırak -> Başlangıç'a dön
+  - {stage: 3, label: "Aşama 3: B İstasyonundan Alım",   action: "pickup",  station: "B",          expected_dropoff: "D", expected_rfid: "RFID-ST-B"}
+  - {stage: 3, label: "Aşama 3: D İstasyonuna Bırakma",  action: "dropoff", station: "D",          expected_rfid: "RFID-ST-D"}
+  - {stage: 3, label: "Aşama 3: Başlangıç Alanına Dönüş", action: "visit",  station: "START"}

@@ -4,16 +4,16 @@
   <!-- ========================================================================= -->
   <!-- ŞARTNAME ŞEKİL-2 VE ŞEKİL-3 ÖLÇÜ PARAMETRELERİ (Maksimum: 1000x700x600mm) -->
   <!-- ========================================================================= -->
-  <xacro:property name="chassis_len" value="0.80"/>     <!-- <= 1.00 m -->
-  <xacro:property name="chassis_width" value="0.58"/>   <!-- Tekerleklerle 0.66 m <= 0.70 m -->
-  <xacro:property name="chassis_height" value="0.42"/>  <!-- <= 0.60 m -->
-  <xacro:property name="chassis_mass" value="45.0"/>
+  <xacro:property name="chassis_len" value="0.80"/>
+  <xacro:property name="chassis_width" value="0.58"/>
+  <xacro:property name="chassis_height" value="0.42"/>
+  <xacro:property name="chassis_mass" value="180.0"/>   <!-- 75 kg yük + platform için karşı ağırlıklı şasi -->
   <xacro:property name="ground_clearance" value="0.05"/>
 
   <xacro:property name="wheel_radius" value="0.10"/>
   <xacro:property name="wheel_width" value="0.04"/>
-  <xacro:property name="wheel_mass" value="2.5"/>
-  <xacro:property name="wheel_sep" value="0.62"/>       <!-- Toplam genişlik 0.66 m <= 0.70 m -->
+  <xacro:property name="wheel_mass" value="5.0"/>
+  <xacro:property name="wheel_sep" value="0.62"/>
 
   <xacro:property name="fork_len" value="0.60"/>        <!-- <= 0.65 m (Şekil-3 sınırı) -->
   <xacro:property name="fork_width" value="0.07"/>      <!-- 70 mm < 200 mm palet cep genişliği -->
@@ -78,7 +78,7 @@
       </geometry>
     </collision>
     <xacro:box_inertia_origin m="${chassis_mass}" x="${chassis_len}" y="${chassis_width}" z="${chassis_height}"
-                              ox="0.05" oy="0.0" oz="${chassis_height/2.0 - wheel_radius + ground_clearance}"/>
+                              ox="0.12" oy="0.0" oz="${chassis_height/2.0 - wheel_radius + ground_clearance}"/>
   </link>
 
   <!-- Asansör Dikmeleri (Mast) - Maksimum Yükseklik <= 0.60 m (x_base: [-0.430, -0.400], fork_link [-0.465, -0.435] ile 5mm boşluk) -->
@@ -170,18 +170,18 @@
         <box size="${fork_len} ${fork_width} ${fork_thick}"/>
       </geometry>
     </collision>
-    <xacro:box_inertia_origin m="5.0" x="${fork_len}" y="0.40" z="0.10"
+    <xacro:box_inertia_origin m="10.0" x="${fork_len}" y="0.40" z="0.10"
                               ox="${-fork_len/2.0}" oy="0.0" oz="0.02"/>
   </link>
 
-  <!-- Alt konumda yerden yükseklik = 0.045 m (Palet 85mm alt boşluğuna temassız girer) -->
+  <!-- Alt konumda yerden yükseklik 0.045 m; 75 kg yük kapasiteli prizmatik çatal -->
   <joint name="fork_lift_joint" type="prismatic">
     <parent link="base_link"/>
     <child link="fork_link"/>
     <origin xyz="${-chassis_len/2.0 - 0.05} 0 ${-wheel_radius + 0.045}" rpy="0 0 0"/>
     <axis xyz="0 0 1"/>
-    <limit lower="0.0" upper="0.18" effort="800.0" velocity="0.20"/>
-    <dynamics damping="35.0" friction="0.5"/>
+    <limit lower="0.0" upper="0.18" effort="2500.0" velocity="0.22"/>
+    <dynamics damping="180.0" friction="1.0"/>
   </joint>
 
   <!-- ========================================================================= -->
@@ -316,6 +316,32 @@
     <origin xyz="0 0 0" rpy="${-pi/2.0} 0 ${-pi/2.0}"/>
   </joint>
 
+  <!-- İleri bakan engel görüntüleme kamerası -->
+  <link name="front_camera_link">
+    <visual>
+      <geometry>
+        <box size="0.04 0.08 0.04"/>
+      </geometry>
+      <material name="camera_dark">
+        <color rgba="0.12 0.14 0.18 1.0"/>
+      </material>
+    </visual>
+    <xacro:box_inertia_origin m="0.15" x="0.04" y="0.08" z="0.04" ox="0" oy="0" oz="0"/>
+  </link>
+
+  <joint name="front_camera_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="front_camera_link"/>
+    <origin xyz="${chassis_len/2.0 + 0.01} 0 0.30" rpy="0 0.08 0"/>
+  </joint>
+
+  <link name="front_camera_optical_frame"/>
+  <joint name="front_camera_optical_joint" type="fixed">
+    <parent link="front_camera_link"/>
+    <child link="front_camera_optical_frame"/>
+    <origin xyz="0 0 0" rpy="${-pi/2.0} 0 ${-pi/2.0}"/>
+  </joint>
+
   <!-- IMU Sensörü -->
   <link name="imu_link">
     <xacro:box_inertia_origin m="0.05" x="0.02" y="0.02" z="0.01" ox="0" oy="0" oz="0"/>
@@ -355,8 +381,8 @@
 
     <joint name="fork_lift_joint">
       <command_interface name="effort">
-        <param name="min">-400.0</param>
-        <param name="max">600.0</param>
+        <param name="min">-1200.0</param>
+        <param name="max">2200.0</param>
       </command_interface>
       <state_interface name="position"/>
       <state_interface name="velocity"/>
@@ -427,6 +453,29 @@
       </camera>
       <always_on>1</always_on>
       <visualize>true</visualize>
+    </sensor>
+  </gazebo>
+
+  <gazebo reference="front_camera_link">
+    <sensor name="front_camera" type="camera">
+      <pose>0 0 0 0 0 0</pose>
+      <topic>/front_camera/image_raw</topic>
+      <update_rate>15</update_rate>
+      <ignition_frame_id>front_camera_optical_frame</ignition_frame_id>
+      <camera>
+        <horizontal_fov>1.30</horizontal_fov>
+        <image>
+          <width>640</width>
+          <height>480</height>
+          <format>R8G8B8</format>
+        </image>
+        <clip>
+          <near>0.05</near>
+          <far>12.0</far>
+        </clip>
+      </camera>
+      <always_on>1</always_on>
+      <visualize>false</visualize>
     </sensor>
   </gazebo>
 

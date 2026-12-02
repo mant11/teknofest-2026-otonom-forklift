@@ -55,6 +55,14 @@ def generate_launch_description():
         parameters=[params_file],
     )
 
+    node_auditor = Node(
+        package='forklift_perception',
+        executable='safety_auditor_node',
+        name='safety_auditor_node',
+        output='screen',
+        parameters=[params_file],
+    )
+
     node_plc = Node(
         package='forklift_control',
         executable='plc_server_sim_node',
@@ -94,6 +102,7 @@ def generate_launch_description():
         node_obstacle,
         node_live_map,
         node_rfid,
+        node_auditor,
         node_plc,
         node_mission,
         node_web_dashboard,

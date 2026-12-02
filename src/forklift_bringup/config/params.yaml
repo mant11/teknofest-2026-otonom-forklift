@@ -3,7 +3,7 @@ qr_and_line_node:
     use_sim_time: true
     qr_size_m: 0.18
     spawn_x: -5.2
-    spawn_y: -3.0
+    spawn_y: -2.15
     spawn_yaw: 1.57079632679
     hsv_lower: [85, 70, 70]
     hsv_upper: [125, 255, 255]
@@ -13,7 +13,8 @@ obstacle_monitor_node:
     use_sim_time: true
     stop_distance_m: 0.55
     resume_distance_m: 0.65
-    front_half_angle_deg: 30.0
+    slow_distance_m: 1.20
+    front_half_angle_deg: 28.0
     rear_half_angle_deg: 25.0
     min_valid_range_m: 0.18
     rear_mask_range_m: 1.15
@@ -33,20 +34,26 @@ hybrid_mission_node:
   ros__parameters:
     use_sim_time: true
     spawn_x: -5.2
-    spawn_y: -3.0
+    spawn_y: -2.15
     spawn_yaw: 1.57079632679
     publish_map_odom_tf: true
     auto_start_mission: true
     auto_chain_missions: true
     next_mission_delay_sec: 2.0
+    mission_mode: "advanced_abcd"
+    mission_config_file: ""
+    rated_payload_kg: 75.0
     max_linear_speed: 0.52
     docking_speed: 0.20
     max_angular_speed: 0.85
     position_tolerance_m: 0.035
     heading_tolerance_deg: 2.0
-    battery_drain_per_sec: 0.08
+    battery_drain_per_sec: 0.05
     low_battery_threshold: 20.0
     plc_timeout_sec: 5.0
+    obstacle_wait_before_bypass_sec: 15.0
+    obstacle_snapshot_delay_sec: 2.0
+    warning_beep_interval_sec: 2.0
 
 live_map_builder_node:
   ros__parameters:
@@ -60,7 +67,7 @@ live_map_builder_node:
     min_valid_range_m: 0.18
     max_valid_range_m: 14.5
     spawn_x: -5.2
-    spawn_y: -3.0
+    spawn_y: -2.15
     spawn_yaw: 1.57079632679
     trail_min_step_m: 0.08
 
@@ -68,13 +75,18 @@ rfid_mapper_node:
   ros__parameters:
     use_sim_time: true
     enable_sim_rfid_tags: true
-    sim_read_radius_m: 0.38
-    sim_cooldown_sec: 18.0
+    sim_read_radius_m: 0.45
+    sim_cooldown_sec: 14.0
+    rfid_config_file: ""
     serial_port: ""
     serial_baud: 9600
     spawn_x: -5.2
-    spawn_y: -3.0
+    spawn_y: -2.15
     spawn_yaw: 1.57079632679
+
+safety_auditor_node:
+  ros__parameters:
+    use_sim_time: true
 
 dashboard_web_node:
   ros__parameters:
@@ -82,7 +94,7 @@ dashboard_web_node:
     web_host: "0.0.0.0"
     web_port: 8085
     spawn_x: -5.2
-    spawn_y: -3.0
+    spawn_y: -2.15
     spawn_yaw: 1.57079632679
 
 slam_toolbox:
@@ -93,7 +105,7 @@ slam_toolbox:
     base_frame: base_footprint
     scan_topic: /scan
     mode: mapping
-    map_start_pose: [-5.2, -3.0, 1.57079632679]
+    map_start_pose: [-5.2, -2.15, 1.57079632679]
     debug_logging: false
     throttle_scans: 1
     transform_publish_period: 0.02

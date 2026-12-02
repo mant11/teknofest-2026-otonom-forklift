@@ -42,7 +42,7 @@ class LiveMapBuilderNode(Node):
         self.declare_parameter('min_valid_range_m', 0.18)
         self.declare_parameter('max_valid_range_m', 14.5)
         self.declare_parameter('spawn_x', -5.2)
-        self.declare_parameter('spawn_y', -3.0)
+        self.declare_parameter('spawn_y', -2.15)
         self.declare_parameter('spawn_yaw', 1.57079632679)
         self.declare_parameter('trail_min_step_m', 0.08)
 
