@@ -342,6 +342,33 @@
     <origin xyz="0 0 0" rpy="${-pi/2.0} 0 ${-pi/2.0}"/>
   </joint>
 
+  <!-- Arka / çatal görüş kamerası (-X yönüne, çatal/yük ve arka-yan manevra alanını net görecek açıda;
+       LiDAR tarama düzlemi z_base=0.445 altında ve mast dikmeleri arasından engelsiz görüş sağlar) -->
+  <link name="rear_camera_link">
+    <visual>
+      <geometry>
+        <box size="0.03 0.06 0.03"/>
+      </geometry>
+      <material name="camera_rear_dark">
+        <color rgba="0.10 0.16 0.24 1.0"/>
+      </material>
+    </visual>
+    <xacro:box_inertia_origin m="0.12" x="0.03" y="0.06" z="0.03" ox="0" oy="0" oz="0"/>
+  </link>
+
+  <joint name="rear_camera_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="rear_camera_link"/>
+    <origin xyz="${-chassis_len/2.0 - 0.04} 0 0.410" rpy="0 0.42 ${pi}"/>
+  </joint>
+
+  <link name="rear_camera_optical_frame"/>
+  <joint name="rear_camera_optical_joint" type="fixed">
+    <parent link="rear_camera_link"/>
+    <child link="rear_camera_optical_frame"/>
+    <origin xyz="0 0 0" rpy="${-pi/2.0} 0 ${-pi/2.0}"/>
+  </joint>
+
   <!-- IMU Sensörü -->
   <link name="imu_link">
     <xacro:box_inertia_origin m="0.05" x="0.02" y="0.02" z="0.01" ox="0" oy="0" oz="0"/>
@@ -464,6 +491,29 @@
       <ignition_frame_id>front_camera_optical_frame</ignition_frame_id>
       <camera>
         <horizontal_fov>1.30</horizontal_fov>
+        <image>
+          <width>640</width>
+          <height>480</height>
+          <format>R8G8B8</format>
+        </image>
+        <clip>
+          <near>0.05</near>
+          <far>12.0</far>
+        </clip>
+      </camera>
+      <always_on>1</always_on>
+      <visualize>false</visualize>
+    </sensor>
+  </gazebo>
+
+  <gazebo reference="rear_camera_link">
+    <sensor name="rear_camera" type="camera">
+      <pose>0 0 0 0 0 0</pose>
+      <topic>/rear_camera/image_raw</topic>
+      <update_rate>15</update_rate>
+      <ignition_frame_id>rear_camera_optical_frame</ignition_frame_id>
+      <camera>
+        <horizontal_fov>1.55</horizontal_fov>
         <image>
           <width>640</width>
           <height>480</height>

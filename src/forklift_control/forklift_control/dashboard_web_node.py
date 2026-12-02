@@ -935,8 +935,9 @@ function openRecPlayer(idx) {
   activeVideoName = v.filename;
   const modal = document.getElementById('recModal');
   const vid = document.getElementById('recVideoEl');
+  const layoutTag = v.camera_layout === 'split_front_rear' ? ' [SOL: ÖN | SAĞ: ARKA]' : '';
   document.getElementById('recModalTitle').textContent =
-    `${v.station || '-'} — ${v.stage || 'GÖREV'} (${v.timestamp || '-'})`;
+    `${v.station || '-'} — ${v.stage || 'GÖREV'}${layoutTag} (${v.timestamp || '-'})`;
   document.getElementById('recModalMeta').textContent =
     `Saat: ${v.timestamp || '-'} | Konum: (${Number(v.x || 0).toFixed(2)}, ${Number(v.y || 0).toFixed(2)}) m | ` +
     `Kare: ${v.frames || '-'} | Süre: ${Number(v.duration_sec || 0).toFixed(1)} sn | Dosya: ${v.filename}`;
@@ -988,7 +989,7 @@ async function pollVideos() {
     } else {
       box.innerHTML = list.slice(0, 30).map((v, i) => `
         <button class="rec-chip${v.filename === activeVideoName ? ' active' : ''}" onclick="openRecPlayer(${i})" title="${v.filename}">
-          ▶ ${v.time_short || v.timestamp} | ${v.station} (${v.stage}) | (${Number(v.x || 0).toFixed(2)}, ${Number(v.y || 0).toFixed(2)}) m
+          ▶ ${v.time_short || v.timestamp} | ${v.station} (${v.stage})${v.camera_layout === 'split_front_rear' ? ' [ÖN+ARKA]' : ''} | (${Number(v.x || 0).toFixed(2)}, ${Number(v.y || 0).toFixed(2)}) m
         </button>
       `).join('');
     }
@@ -1291,11 +1292,14 @@ class DashboardWebNode(Node):
                             'timestamp': '',
                             'station': '',
                             'stage': '',
+                            'camera_layout': '',
                             'x': 0.0,
                             'y': 0.0,
                             'frames': 0,
                             'duration_sec': 0.0,
                         })
+                        if rec.get('camera_layout'):
+                            info['camera_layout'] = str(rec.get('camera_layout'))
                         ev = rec.get('event', '')
                         if ev == 'START' and not info['timestamp']:
                             info['timestamp'] = str(rec.get('timestamp', ''))
@@ -1362,6 +1366,7 @@ class DashboardWebNode(Node):
                 'time_short': time_short,
                 'station': station or '-',
                 'stage': stage or 'GÖREV',
+                'camera_layout': meta.get('camera_layout', ''),
                 'x': round(float(meta.get('x', 0.0)), 2),
                 'y': round(float(meta.get('y', 0.0)), 2),
                 'frames': int(meta.get('frames', 0)),

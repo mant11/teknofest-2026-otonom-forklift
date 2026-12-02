@@ -21,6 +21,7 @@ import math
 import os
 import time
 import cv2
+import numpy as np
 import yaml
 import rclpy
 from ament_index_python.packages import get_package_share_directory
@@ -84,6 +85,53 @@ def should_record_task_video(phase: str, is_docking_approach: bool = False) -> b
     if is_docking_approach and p in ('ADV_MOVING', 'GO_TO_PICKUP', 'GO_TO_DROPOFF'):
         return True
     return pl in {'approach', 'approach_pick', 'pick', 'approach_drop', 'drop'}
+
+
+def compose_split_camera_frame(front_bgr, rear_bgr, overlay_text: str, pane_w: int = 640, pane_h: int = 480):
+    """
+    Sol yarıda ön kamera, sağ yarıda arka/çatal kamerası olacak şekilde yatay bölünmüş kare üretir.
+    Tek kamera akışı varsa eksik yarı için güvenli yedek görünüm çizerek kaydı kesintisiz sürdürür.
+    """
+    def _prep_pane(img, empty_label: str):
+        if img is not None and getattr(img, 'size', 0) > 0:
+            if img.shape[1] != pane_w or img.shape[0] != pane_h:
+                return cv2.resize(img, (pane_w, pane_h), interpolation=cv2.INTER_AREA)
+            return img.copy()
+        blank = np.full((pane_h, pane_w, 3), (18, 24, 34), dtype=np.uint8)
+        cv2.putText(
+            blank, empty_label, (pane_w // 2 - 155, pane_h // 2),
+            cv2.FONT_HERSHEY_SIMPLEX, 0.72, (160, 180, 205), 2, cv2.LINE_AA
+        )
+        return blank
+
+    left_pane = _prep_pane(front_bgr, 'ON KAMERA BEKLENIYOR')
+    right_pane = _prep_pane(rear_bgr, 'ARKA KAMERA BEKLENIYOR')
+
+    combined = np.hstack((left_pane, right_pane))
+    total_w = combined.shape[1]
+
+    # Orta dikey ayırıcı
+    cv2.line(combined, (pane_w, 36), (pane_w, pane_h), (255, 220, 0), 2)
+
+    # Üst telemetri şeridi (saat, (x, y), aşama, istasyon)
+    cv2.rectangle(combined, (0, 0), (total_w, 36), (12, 18, 28), -1)
+    cv2.putText(
+        combined, overlay_text, (12, 24),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.58, (0, 235, 255), 2, cv2.LINE_AA
+    )
+
+    # Alt sol/sağ kamera etiketleri
+    cv2.rectangle(combined, (8, pane_h - 30), (195, pane_h - 6), (12, 18, 28), -1)
+    cv2.putText(
+        combined, 'SOL: ON KAMERA', (14, pane_h - 13),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.50, (125, 235, 255), 1, cv2.LINE_AA
+    )
+    cv2.rectangle(combined, (pane_w + 8, pane_h - 30), (pane_w + 275, pane_h - 6), (12, 18, 28), -1)
+    cv2.putText(
+        combined, 'SAG: ARKA / CATAL KAMERASI', (pane_w + 14, pane_h - 13),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.50, (135, 255, 175), 1, cv2.LINE_AA
+    )
+    return combined
 
 
 def evaluate_route_obstacle_corridor(
@@ -618,7 +666,9 @@ class HybridMissionNode(Node):
 
         self.bridge = CvBridge()
         self.latest_front_bgr = None
+        self.latest_rear_bgr = None
         self.sub_front_cam = None
+        self.sub_rear_cam = None
         self.task_cam_gate_active = False
         self.video_recording_active = False
         self.video_writer = None
@@ -628,6 +678,7 @@ class HybridMissionNode(Node):
         self.video_frame_count = 0
         self.video_start_mono = 0.0
         self.video_last_log_mono = 0.0
+        self.video_last_frame_mono = 0.0
 
         # Odometri ve çatal kontrol durumu
         self.odom_received = False
@@ -1030,6 +1081,21 @@ class HybridMissionNode(Node):
             self.latest_front_bgr = None
             self.get_logger().info(f'Ön kamera kapatıldı ({reason}).')
 
+    def _set_rear_camera_enabled(self, enable: bool, reason: str = ''):
+        if enable and self.sub_rear_cam is None:
+            self.sub_rear_cam = self.create_subscription(
+                Image, '/rear_camera/image_raw', self.rear_cam_cb, 5
+            )
+            self.get_logger().info(f'Arka/çatal kamerası açıldı ({reason}).')
+        elif (not enable) and self.sub_rear_cam is not None:
+            try:
+                self.destroy_subscription(self.sub_rear_cam)
+            except Exception:
+                pass
+            self.sub_rear_cam = None
+            self.latest_rear_bgr = None
+            self.get_logger().info(f'Arka/çatal kamerası kapatıldı ({reason}).')
+
     def _append_video_log(self, event: str, extra: dict = None):
         try:
             os.makedirs(self.video_record_dir, exist_ok=True)
@@ -1042,6 +1108,7 @@ class HybridMissionNode(Node):
                 'phase': self.phase,
                 'stage': self.video_stage,
                 'station': self.video_station,
+                'camera_layout': 'split_front_rear',
                 'video_file': self.video_filepath,
                 'frames': self.video_frame_count,
             }
@@ -1057,16 +1124,17 @@ class HybridMissionNode(Node):
         stamp = time.strftime('%Y%m%d_%H%M%S')
         safe_st = ''.join(ch if ch.isalnum() or ch in ('_', '-') else '_' for ch in str(station or 'ST'))
         self.video_filepath = os.path.join(self.video_record_dir, f'task_{stamp}_{safe_st}_{stage}.mp4')
-        self.video_writer = None  # İlk kamera karesinde gerçek çözünürlükle açılır
+        self.video_writer = None  # İlk kamera karesinde bölünmüş ekran (1280x480) ile açılır
         self.video_recording_active = True
         self.video_stage = stage
         self.video_station = station
         self.video_frame_count = 0
         self.video_start_mono = time.monotonic()
         self.video_last_log_mono = self.video_start_mono
+        self.video_last_frame_mono = 0.0
         self._append_video_log('START')
         self.get_logger().info(
-            f'Görev video kaydı başlatıldı [{time.strftime("%H:%M:%S")}] | '
+            f'Bölünmüş ekran (Ön+Arka) görev video kaydı başlatıldı [{time.strftime("%H:%M:%S")}] | '
             f'Konum: ({self.robot_x:.2f}, {self.robot_y:.2f}) m | '
             f'Aşama: {stage} ({station}) -> {self.video_filepath}'
         )
@@ -1180,26 +1248,38 @@ class HybridMissionNode(Node):
         else:
             self._set_front_camera_enabled(False, reason='aşama dışı / işlem tamamlandı')
 
-    def front_cam_cb(self, msg: Image):
-        try:
-            frame = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
-            self.latest_front_bgr = frame
-        except Exception:
-            return
+        if want_task_video:
+            self._set_rear_camera_enabled(True, reason=f'{self.video_stage}:{self.video_station}')
+        else:
+            self._set_rear_camera_enabled(False, reason='aşama dışı / işlem tamamlandı')
 
+    def _write_split_task_video_frame(self):
         if not self.video_recording_active:
             return
+        now_m = time.monotonic()
+        # İlk karede her iki kameranın da hazır olması için en fazla 0.30 sn bekle (tek kamera yedek korumalı)
+        if (
+            self.video_frame_count == 0
+            and (self.latest_front_bgr is None or self.latest_rear_bgr is None)
+            and (now_m - self.video_start_mono) < 0.30
+        ):
+            return
+        if self.latest_front_bgr is None and self.latest_rear_bgr is None:
+            return
+        if self.video_last_frame_mono > 0.0 and (now_m - self.video_last_frame_mono) < 0.055:
+            return
 
         try:
-            stamped = frame.copy()
-            h, w = stamped.shape[:2]
             now_str = time.strftime('%Y-%m-%d %H:%M:%S')
-            overlay = f'{now_str} | X:{self.robot_x:.2f} Y:{self.robot_y:.2f} m | {self.video_stage} [{self.video_station}]'
-            cv2.rectangle(stamped, (0, 0), (w, 34), (12, 18, 28), -1)
-            cv2.putText(
-                stamped, overlay, (10, 23),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.56, (0, 235, 255), 2, cv2.LINE_AA
+            cam_mode = 'ON+ARKA' if (self.latest_front_bgr is not None and self.latest_rear_bgr is not None) else 'TEK KAMERA YEDEK'
+            overlay = (
+                f'{now_str} | X:{self.robot_x:.2f} Y:{self.robot_y:.2f} m | '
+                f'{self.video_stage} [{self.video_station}] | {cam_mode}'
             )
+            stamped = compose_split_camera_frame(
+                self.latest_front_bgr, self.latest_rear_bgr, overlay, pane_w=640, pane_h=480
+            )
+            h, w = stamped.shape[:2]
 
             if self.video_writer is None:
                 # Tarayıcı HTML5 <video> uyumu için önce H.264 (avc1), olmazsa mp4v/MJPG kullan
@@ -1223,13 +1303,29 @@ class HybridMissionNode(Node):
             if self.video_writer is not None:
                 self.video_writer.write(stamped)
                 self.video_frame_count += 1
+                self.video_last_frame_mono = now_m
 
-            now_m = time.monotonic()
             if (now_m - self.video_last_log_mono) >= 1.0:
                 self.video_last_log_mono = now_m
                 self._append_video_log('FRAME_TICK')
         except Exception:
             pass
+
+    def front_cam_cb(self, msg: Image):
+        try:
+            frame = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
+            self.latest_front_bgr = frame
+        except Exception:
+            return
+        self._write_split_task_video_frame()
+
+    def rear_cam_cb(self, msg: Image):
+        try:
+            frame = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
+            self.latest_rear_bgr = frame
+        except Exception:
+            return
+        self._write_split_task_video_frame()
 
     def mode_switch_cb(self, msg: Bool):
         self.manual_switch_active = bool(msg.data)
@@ -2755,6 +2851,7 @@ def main(args=None):
     finally:
         node._stop_task_video_recording()
         node._set_front_camera_enabled(False, reason='düğüm kapanışı')
+        node._set_rear_camera_enabled(False, reason='düğüm kapanışı')
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
