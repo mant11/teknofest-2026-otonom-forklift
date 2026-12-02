@@ -403,8 +403,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           <div class="kv"><span>Ceza Puanı</span><span id="kvPenalty" style="color:#4ade80">0 puan (Temiz)</span></div>
         </div>
         <div style="font-size:11px;color:#94a3b8" id="plcLast">Durum: Hazır</div>
-        <div style="font-size:11px;color:#7dd3fc;background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.25);border-radius:6px;padding:5px 7px" id="rfLayoutBox">Random A-F Atama: Yükleniyor...</div>
-        <div style="font-size:11px;color:#f0abfc;background:rgba(232,121,249,0.08);border:1px solid rgba(232,121,249,0.28);border-radius:6px;padding:5px 7px" id="rfDecisionBox">RF Hedef Kararı: Bekleniyor...</div>
+        <div style="font-size:11px;color:#7dd3fc;background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.25);border-radius:6px;padding:5px 7px" id="rfLayoutBox">Gizli A-F Keşif (0/6): L1=? L2=? L3=? | R1=? R2=? R3=?</div>
+        <div style="font-size:11px;color:#f0abfc;background:rgba(232,121,249,0.08);border:1px solid rgba(232,121,249,0.28);border-radius:6px;padding:5px 7px" id="rfDecisionBox">Dinamik RF Kararı: Boş keşif taraması bekleniyor...</div>
       </div>
     </div>
 
@@ -583,36 +583,64 @@ function drawArenaOverlay(w, h) {
   rect(4.45, -1.0, 1.50, 0.08, 'rgba(56,189,248,0.55)', null, '');
   rect(4.45, -3.2, 1.50, 0.08, 'rgba(56,189,248,0.55)', null, '');
 
-  // Random A, B, C (alım) ve D, E, F (bırakma) istasyonları — hedef eşleşmesi RF okundukça görünür
-  const stMap = (stateData && stateData.station_layout && stateData.station_layout.stations) ? stateData.station_layout.stations : null;
+  // Gizli A-F istasyonları: RF okunmadan önce '?' görünür; okundukça harf ve dinamik eşleşme açığa çıkar
+  const slotsMap = (stateData && stateData.station_layout && stateData.station_layout.slots) ? stateData.station_layout.slots : null;
   const matchedPairs = (stateData && stateData.rf_decision && stateData.rf_decision.matched_pairs) ? stateData.rf_decision.matched_pairs : {};
   const deliveredList = (stateData && stateData.rf_decision && stateData.rf_decision.delivered) ? stateData.rf_decision.delivered : [];
-  if (stMap) {
-    ['A', 'B', 'C'].forEach(name => {
-      const st = stMap[name];
-      if (!st) return;
-      const m = matchedPairs[name];
-      const lbl = m && m.target ? `${name}→${m.target}` : `${name} [RF?]`;
-      rect(st.pad_x, st.pad_y, 0.78, 0.78, 'rgba(59,130,246,0.24)', 'rgba(96,165,250,0.85)', lbl);
-    });
-    ['D', 'E', 'F'].forEach(name => {
-      const st = stMap[name];
-      if (!st) return;
-      const isDel = deliveredList.includes(name);
-      rect(
-        st.pad_x, st.pad_y, 0.78, 0.78,
-        isDel ? 'rgba(34,197,94,0.38)' : 'rgba(34,197,94,0.18)',
-        'rgba(74,222,128,0.85)',
-        isDel ? `${name} ✓` : name
-      );
+
+  const drawHiddenPad = (x, y, role) => {
+    const p = worldToCanvas(x, y, w, h);
+    const pw = 0.78 * scale, ph = 0.78 * scale;
+    ctx.save();
+    ctx.fillStyle = role === 'pickup' ? 'rgba(100,116,139,0.20)' : 'rgba(100,116,139,0.16)';
+    ctx.fillRect(p.x - pw / 2, p.y - ph / 2, pw, ph);
+    ctx.setLineDash([4, 3]);
+    ctx.strokeStyle = 'rgba(148,163,184,0.72)';
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(p.x - pw / 2, p.y - ph / 2, pw, ph);
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('?', p.x, p.y + 4);
+    ctx.restore();
+  };
+
+  if (slotsMap) {
+    ['L1', 'L2', 'L3', 'R1', 'R2', 'R3'].forEach(sk => {
+      const sl = slotsMap[sk];
+      if (!sl) return;
+      if (!sl.revealed || !sl.station || sl.station === '?') {
+        drawHiddenPad(sl.pad_x, sl.pad_y, sl.role);
+        return;
+      }
+      const name = sl.station;
+      if (sl.role === 'pickup') {
+        const m = matchedPairs[name];
+        const lbl = (m && m.target)
+          ? `${name}→${m.target}`
+          : (sl.match_code && sl.match_code !== '?' ? `${name}[${sl.match_code}]` : name);
+        rect(sl.pad_x, sl.pad_y, 0.78, 0.78, 'rgba(59,130,246,0.26)', 'rgba(96,165,250,0.9)', lbl);
+      } else {
+        const isDel = deliveredList.includes(name);
+        const lbl = isDel
+          ? `${name} ✓`
+          : (sl.match_code && sl.match_code !== '?' ? `${name}[${sl.match_code}]` : name);
+        rect(
+          sl.pad_x, sl.pad_y, 0.78, 0.78,
+          isDel ? 'rgba(34,197,94,0.40)' : 'rgba(34,197,94,0.20)',
+          'rgba(74,222,128,0.88)',
+          lbl
+        );
+      }
     });
   } else {
-    rect(-5.2, 3.28, 0.75, 0.75, 'rgba(59,130,246,0.22)', 'rgba(96,165,250,0.8)', 'A');
-    rect(-3.6, 3.28, 0.75, 0.75, 'rgba(59,130,246,0.22)', 'rgba(96,165,250,0.8)', 'B');
-    rect(-2.0, 3.28, 0.75, 0.75, 'rgba(59,130,246,0.22)', 'rgba(96,165,250,0.8)', 'C');
-    rect(5.95, 2.2, 0.75, 0.75, 'rgba(34,197,94,0.20)', 'rgba(74,222,128,0.8)', 'D');
-    rect(5.95, -1.0, 0.75, 0.75, 'rgba(34,197,94,0.20)', 'rgba(74,222,128,0.8)', 'E');
-    rect(5.95, -3.2, 0.75, 0.75, 'rgba(34,197,94,0.20)', 'rgba(74,222,128,0.8)', 'F');
+    drawHiddenPad(-5.2, 3.28, 'pickup');
+    drawHiddenPad(-3.6, 3.28, 'pickup');
+    drawHiddenPad(-2.0, 3.28, 'pickup');
+    drawHiddenPad(5.95, 2.2, 'dropoff');
+    drawHiddenPad(5.95, -1.0, 'dropoff');
+    drawHiddenPad(5.95, -3.2, 'dropoff');
   }
 }
 
@@ -853,7 +881,9 @@ function updateUI(d) {
     stateEl.style.borderLeftColor = '';
     stateEl.style.background = '';
   }
-  document.getElementById('taskBadge').textContent = `Görev: ${d.pickup_target} → ${d.dropoff_target}`;
+  const pTgt = d.pickup_target || '?';
+  const dTgt = d.dropoff_target || '?';
+  document.getElementById('taskBadge').textContent = `Görev: ${pTgt} → ${dTgt}`;
   document.getElementById('kvNode').textContent = `${d.current_node} / ${d.last_qr_id}`;
   document.getElementById('kvObsDist').textContent = `${d.min_obstacle_distance.toFixed(2)} m`;
   document.getElementById('kvCte').textContent = `${(d.cross_track_error_m * 100).toFixed(2)} cm`;
@@ -876,10 +906,15 @@ function updateUI(d) {
     const m = mp[k];
     return `${k}[${m.match_code || '-'}]→${m.target}(${m.status || 'Eşleşti'})`;
   }).join(' | ');
-  if (lay.stations) {
-    const slotsTxt = ['A','B','C','D','E','F'].filter(k => lay.stations[k]).map(k => `${k}@${lay.stations[k].slot}`).join(' ');
+  if (lay.slots) {
+    const discCnt = Number(lay.discovered_count || 0);
+    const totCnt = Number(lay.total_slots || 6);
+    const sumTxt = lay.summary || `Keşif (${discCnt}/${totCnt}): L1=? L2=? L3=? R1=? R2=? R3=?`;
     document.getElementById('rfLayoutBox').textContent =
-      `Parkur (Seed ${lay.seed || '-'}): ${slotsTxt} | Dinamik RF Eşleşme: ${matchedSummary || 'Taramayla çalışma anında belirlenecek'}`;
+      `Seed ${lay.seed || '-'} | ${sumTxt} | Dinamik RF Eşleşme: ${matchedSummary || (discCnt < totCnt ? 'Boş keşif sürüyor (gizli A-F okunuyor)...' : 'Eşleşme hesaplanıyor...')}`;
+  } else {
+    document.getElementById('rfLayoutBox').textContent =
+      'Gizli A-F Keşif (0/6): L1=? L2=? L3=? R1=? R2=? R3=? — RF taraması bekleniyor...';
   }
   const rfd = rfdObj.latest ? rfdObj.latest : null;
   if (rfd) {

@@ -83,8 +83,8 @@ rfid_mapper_node:
   ros__parameters:
     use_sim_time: true
     enable_sim_rfid_tags: true
-    sim_read_radius_m: 0.55
-    sim_cooldown_sec: 14.0
+    sim_read_radius_m: 0.65
+    sim_cooldown_sec: 6.0
     rfid_config_file: ""
     serial_port: ""
     serial_baud: 9600

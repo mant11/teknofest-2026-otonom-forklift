@@ -38,8 +38,8 @@ class RfidMapperNode(Node):
         super().__init__('rfid_mapper_node')
 
         self.declare_parameter('enable_sim_rfid_tags', True)
-        self.declare_parameter('sim_read_radius_m', 0.55)
-        self.declare_parameter('sim_cooldown_sec', 14.0)
+        self.declare_parameter('sim_read_radius_m', 0.65)
+        self.declare_parameter('sim_cooldown_sec', 6.0)
         self.declare_parameter('rfid_config_file', '')
         self.declare_parameter('serial_port', '')
         self.declare_parameter('serial_baud', 9600)
@@ -260,6 +260,7 @@ class RfidMapperNode(Node):
             if extra_meta:
                 meta.update(extra_meta)
             station = str(meta.get('station', node_name))
+            slot = str(meta.get('slot', ''))
             role = str(meta.get('role', 'test'))
             target_station = str(meta.get('target_station', ''))
             next_pickup = str(meta.get('next_pickup', ''))
@@ -275,6 +276,7 @@ class RfidMapperNode(Node):
                 'tag_id': tag_id,
                 'reader_source': source,
                 'station': station,
+                'slot': slot,
                 'role': role,
                 'target_station': target_station,
                 'next_pickup': next_pickup,
@@ -304,8 +306,9 @@ class RfidMapperNode(Node):
         det.tag_id = tag_id
         det.reader_source = source
         det.active_node = station
-        if target_station:
-            det.active_task = f'{role}:{target_station}|{match_code}|{cargo_code}|P{priority}'
+        slot_or_tgt = slot or target_station
+        if slot_or_tgt:
+            det.active_task = f'{role}:{slot_or_tgt}|{match_code}|{cargo_code}|P{priority}'
         else:
             det.active_task = task_name
         det.map_x = rx
@@ -367,7 +370,8 @@ class RfidMapperNode(Node):
 
         self.pub_markers.publish(ma)
 
-        payload = json.dumps({'tags': tags, 'log': logs[-30:], 'catalog': catalog}, ensure_ascii=False)
+        # Yalnızca fiilen okunmuş etiketleri yayınla (okunmayan A-F harfleri gizli kalır)
+        payload = json.dumps({'tags': tags, 'log': logs[-30:], 'total_hidden_tags': len(catalog)}, ensure_ascii=False)
         msg = String()
         msg.data = payload
         self.pub_history.publish(msg)

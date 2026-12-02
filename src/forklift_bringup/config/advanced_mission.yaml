@@ -1,26 +1,25 @@
-# TEKNOFEST 2026 Şartname Uyumlu A-B-C Alım / D-E-F Bırakma + RF Dinamik Hedef Konfigürasyonu
-# Not: Her simülasyon başlangıcında A, B, C, D, E, F slot konumları ve RF teslimat eşleşmeleri
-# rastgele üretilir (~/.forklift_runtime/active_station_layout.yaml). İlk alım her zaman A'dan yapılır.
-# Forklift alım noktasında okuduğu RF verisine göre hedef bırakma istasyonunu (D/E/F) dinamik seçer.
+# TEKNOFEST 2026 Boş Keşif RF Taraması -> Gizli A-F Keşfi -> Dinamik Eşleştirme & Dağıtım
+# 1) Araç boşken sol alım slotlarındaki (L1, L2, L3) gizli RF etiketlerini tek tek okur.
+# 2) Araç boşken kapıdan geçip sağ teslim slotlarındaki (R1, R2, R3) gizli RF etiketlerini okur.
+# 3) Okunan RF verilerine göre eşleşmeleri ve dağıtım rotasını çalışma anında oluşturur (plan_rf_missions).
+# 4) Yük alım/teslimatları tamamlanıp START'a dönünce 10 sn işsizlik sonrası şarja geçer.
 
-scenario_name: "Şartname Uyumlu A-B-C Yük Alımı -> RF Dinamik D-E-F Teslimat Akışı"
+scenario_name: "Boş RF Keşif Taraması + Gizli A-F Dinamik Eşleştirme & Dağıtım"
 rated_payload_kg: 75.0
 platform_mass_kg: 25.0
 cargo_mass_kg: 50.0
 rf_dynamic_routing: true
 
 steps:
-  # 1. Yük: İlk alım her zaman A istasyonundan -> RF etiketindeki hedef bırakma istasyonuna doğrudan teslimat
-  - {stage: 1, label: "1. Yük: A İstasyonundan Alım (RF Okuma)", action: "pickup",  station: "A", pallet: "pallet_A", expected_rfid: "RFID-ST-A", rf_resolve_dropoff: true, enabled: true}
-  - {stage: 1, label: "1. Yük: RF Hedefine Doğrudan Teslimat",   action: "dropoff", station: "RF_TARGET", pallet: "pallet_A", enabled: true}
+  # 1. Aşama: Boş yükte sol alım bölgesi RF keşif taraması (harfler okunana kadar gizli '?')
+  - {stage: 1, label: "Keşif 1/6: Sol Slot L1 RF Taraması [?]",  action: "scan", station: "SCAN_L1", slot: "L1", enabled: true}
+  - {stage: 1, label: "Keşif 2/6: Sol Slot L2 RF Taraması [?]",  action: "scan", station: "SCAN_L2", slot: "L2", enabled: true}
+  - {stage: 1, label: "Keşif 3/6: Sol Slot L3 RF Taraması [?]",  action: "scan", station: "SCAN_L3", slot: "L3", enabled: true}
 
-  # 2. Yük: B istasyonundan alım -> RF etiketindeki hedef bırakma istasyonuna doğrudan teslimat
-  - {stage: 2, label: "2. Yük: B İstasyonundan Alım (RF Okuma)", action: "pickup",  station: "B", pallet: "pallet_B", expected_rfid: "RFID-ST-B", rf_resolve_dropoff: true, enabled: true}
-  - {stage: 2, label: "2. Yük: RF Hedefine Doğrudan Teslimat",   action: "dropoff", station: "RF_TARGET", pallet: "pallet_B", enabled: true}
+  # 2. Aşama: Boş yükte kapıdan geçip sağ teslim bölgesi RF keşif taraması
+  - {stage: 2, label: "Keşif 4/6: Sağ Slot R1 RF Taraması [?]",  action: "scan", station: "SCAN_R1", slot: "R1", enabled: true}
+  - {stage: 2, label: "Keşif 5/6: Sağ Slot R2 RF Taraması [?]",  action: "scan", station: "SCAN_R2", slot: "R2", enabled: true}
+  - {stage: 2, label: "Keşif 6/6: Sağ Slot R3 RF Taraması [?]",  action: "scan", station: "SCAN_R3", slot: "R3", enabled: true}
 
-  # 3. Yük: C istasyonundan alım -> RF etiketindeki hedef bırakma istasyonuna doğrudan teslimat
-  - {stage: 3, label: "3. Yük: C İstasyonundan Alım (RF Okuma)", action: "pickup",  station: "C", pallet: "pallet_C", expected_rfid: "RFID-ST-C", rf_resolve_dropoff: true, enabled: true}
-  - {stage: 3, label: "3. Yük: RF Hedefine Doğrudan Teslimat",   action: "dropoff", station: "RF_TARGET", pallet: "pallet_C", enabled: true}
-
-  # Tüm 3 yük teslim edildikten sonra Başlangıç alanına dönüş
-  - {stage: 4, label: "Görev Sonu: Başlangıç Alanına Dönüş",     action: "visit",   station: "START", enabled: true}
+  # 3. Aşama: Okunan RF etiketlerinden dinamik eşleştirme ve dağıtım görev kuyruğu üretimi
+  - {stage: 3, label: "Dinamik RF Eşleştirme ve Dağıtım Rotası Planlama", action: "plan_rf_missions", station: "PLAN_RF", enabled: true}

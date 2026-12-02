@@ -185,55 +185,60 @@ def build_rfid_tags_payload(layout: dict) -> dict:
         {
             'tag_id': 'RFID-START-DISPATCH',
             'station': 'START',
+            'slot': 'START',
             'role': 'dispatch',
-            'target_station': 'A',
-            'next_pickup': 'A',
+            'target_station': 'SCAN_L1',
+            'next_pickup': 'SCAN_L1',
+            'cargo_code': '',
+            'match_code': 'DISPATCH',
+            'priority': 0,
             'load_kg': 0.0,
-            'cargo_desc': f'Başlangıç RF Yönlendirme -> İlk Yük Alımı: A ({stations["A"]["slot"]})',
+            'cargo_desc': 'Başlangıç RF: Boş keşif taraması başlat (L1-L3 -> Kapı -> R1-R3)',
             'x': -5.20,
             'y': -2.15,
         }
     ]
     for st_name in ('A', 'B', 'C'):
         st = stations[st_name]
-        tgt = st['target_station']
-        tgt_slot = stations[tgt]['slot']
         tags.append({
             'tag_id': st['rfid_tag'],
             'station': st_name,
+            'slot': st['slot'],
             'role': 'pickup',
             'pallet': st['pallet'],
             'cargo_code': st.get('cargo_code', f'YUK-{st_name}'),
             'match_code': st.get('match_code', f'KOD-{st_name}'),
             'priority': int(st.get('priority', 1)),
-            'target_station': tgt,
-            'next_pickup': st['next_pickup'],
+            'target_station': '',
+            'next_pickup': '',
             'load_kg': 75.0,
             'cargo_desc': (
-                f'75 kg ({st.get("cargo_code", st["pallet"])}) | Eşleşme: {st.get("match_code", "-")} | '
-                f'Öncelik: P{st.get("priority", 1)} | RF Hedef: {tgt} ({tgt_slot})'
+                f'75 kg ({st.get("cargo_code", st["pallet"])}) | Slot: {st["slot"]} | '
+                f'Eşleşme: {st.get("match_code", "-")} | Öncelik: P{st.get("priority", 1)}'
             ),
+            # y=2.20 hem boş ileri tarama (y=1.95) hem geri yanaşma (y=2.50) menzilindedir
             'x': st['dock_x'],
-            'y': st['dock_y'],
+            'y': 2.20,
         })
     for st_name in ('D', 'E', 'F'):
         st = stations[st_name]
         tags.append({
             'tag_id': st['rfid_tag'],
             'station': st_name,
+            'slot': st['slot'],
             'role': 'dropoff',
-            'accepted_from': [st['expected_from']],
             'cargo_code': st.get('cargo_code', ''),
             'match_code': st.get('match_code', ''),
             'priority': int(st.get('priority', 1)),
             'target_station': st_name,
-            'next_pickup': st['next_pickup'],
+            'next_pickup': '',
             'load_kg': 0.0,
             'cargo_desc': (
-                f'İstasyon {st_name} ({st["slot"]}) | Eşleşme: {st.get("match_code", "-")} | '
-                f'Kabul: {st["expected_from"]} ({st.get("cargo_code", "-")}) -> Sonraki: {st["next_pickup"]}'
+                f'Teslim Alanı {st_name} ({st["slot"]}) | Eşleşme: {st.get("match_code", "-")} | '
+                f'Yük Kodu: {st.get("cargo_code", "-")}'
             ),
-            'x': st['dock_x'],
+            # x=4.90 hem boş ileri tarama (x=4.65) hem geri yanaşma (x=5.20) menzilindedir
+            'x': 4.90,
             'y': st['dock_y'],
         })
     return {
