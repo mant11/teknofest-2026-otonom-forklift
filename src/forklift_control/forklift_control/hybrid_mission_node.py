@@ -238,6 +238,11 @@ class HybridMissionNode(Node):
         self.bypass_seg_start = (self.spawn_x, self.spawn_y)
         self.bypass_cooldown_until = 0.0
 
+        # Yumuşak hızlanma ve yeniden bağlanma rampası
+        self.last_cmd_v = 0.0
+        self.last_cmd_w = 0.0
+        self.resume_ramp_until = 0.0
+
         self.bridge = CvBridge()
         self.latest_front_bgr = None
 
@@ -307,6 +312,7 @@ class HybridMissionNode(Node):
         self.create_subscription(Bool, '/safety/obstacle_slow', self.obstacle_slow_cb, 10)
         self.create_subscription(Float32, '/safety/min_obstacle_distance', self.obstacle_dist_cb, 10)
         self.create_subscription(Vector3, '/safety/side_clearances', self.side_clear_cb, 10)
+        self.create_subscription(String, '/safety/obstacle_cleared', self.obstacle_cleared_cb, 10)
         self.create_subscription(Image, '/front_camera/image_raw', self.front_cam_cb, 5)
 
         self.create_subscription(Bool, '/hardware/mode_switch', self.mode_switch_cb, 10)
@@ -614,7 +620,117 @@ class HybridMissionNode(Node):
     # ÇATAL, PLC, ELEKTRİKSEL TELEMETRİ VE ENGEL BİLDİRİMİ
     # =========================================================================
     def stop_robot(self):
+        self.last_cmd_v = 0.0
+        self.last_cmd_w = 0.0
         self.pub_cmd_vel.publish(Twist())
+
+    def publish_ramped_cmd(self, target_v: float, target_w: float):
+        """Boş ve yüklü limitlere uygun, ani hız/yön sıçramasını önleyen hız rampası."""
+        gentle = (time.monotonic() < self.resume_ramp_until)
+        if self.is_loaded:
+            acc_v = 0.28 if gentle else 0.45
+            acc_w = 0.72 if gentle else 1.15
+        else:
+            acc_v = 0.36 if gentle else 0.70
+            acc_w = 0.95 if gentle else 1.65
+
+        dv = target_v - self.last_cmd_v
+        # Frenleme (0'a yaklaşma) hızlanmadan daha hızlı tepki versin
+        max_dv = (acc_v * (2.5 if abs(target_v) < abs(self.last_cmd_v) else 1.0)) * self.control_dt
+        if abs(dv) <= max_dv:
+            v = target_v
+        else:
+            v = self.last_cmd_v + math.copysign(max_dv, dv)
+
+        dw = target_w - self.last_cmd_w
+        max_dw = (acc_w * (2.2 if abs(target_w) < abs(self.last_cmd_w) else 1.0)) * self.control_dt
+        if abs(dw) <= max_dw:
+            w = target_w
+        else:
+            w = self.last_cmd_w + math.copysign(max_dw, dw)
+
+        self.last_cmd_v = float(v)
+        self.last_cmd_w = float(w)
+        cmd = Twist()
+        cmd.linear.x = self.last_cmd_v
+        cmd.angular.z = self.last_cmd_w
+        self.pub_cmd_vel.publish(cmd)
+
+    def rejoin_active_route_forward(self, allow_skip: bool = True):
+        """Mevcut (x, y, yaw) konumunu ana rotadaki en yakın ileri düğüme projekte eder."""
+        if not self.active_route:
+            return
+        if allow_skip:
+            while self.route_index < len(self.active_route) - 1:
+                wp_name = self.active_route[self.route_index]
+                # PLC kapı düğümleri asla atlanmaz
+                if wp_name in ('q5', 'q6'):
+                    break
+                nxt_name = self.active_route[self.route_index + 1]
+                wx, wy, _ = self.nodes[wp_name]
+                nx2, ny2, _ = self.nodes[nxt_name]
+                seg_dx = nx2 - wx
+                seg_dy = ny2 - wy
+                seg_len = math.hypot(seg_dx, seg_dy)
+                d_cur = math.hypot(wx - self.robot_x, wy - self.robot_y)
+                d_nxt = math.hypot(nx2 - self.robot_x, ny2 - self.robot_y)
+                if seg_len > 1e-3:
+                    proj = ((self.robot_x - wx) * seg_dx + (self.robot_y - wy) * seg_dy) / seg_len
+                    yaw_to_wp = abs(normalize_angle(math.atan2(wy - self.robot_y, wx - self.robot_x) - self.robot_yaw))
+                    yaw_to_nxt = abs(normalize_angle(math.atan2(ny2 - self.robot_y, nx2 - self.robot_x) - self.robot_yaw))
+                    backward_wp = (yaw_to_wp > math.radians(105.0) and yaw_to_nxt < math.radians(85.0) and d_nxt < seg_len + 0.35)
+                    if proj >= -0.25 or d_cur < 0.70 or backward_wp:
+                        self.current_node = wp_name
+                        self.route_index += 1
+                        continue
+                break
+        self.segment_start_xy = (self.robot_x, self.robot_y)
+        self.resume_ramp_until = time.monotonic() + 1.6
+
+    def obstacle_cleared_cb(self, msg: String):
+        """Panelden veya sahneden engel kaldırıldığında bekleme/bypass durumunu anında temizler."""
+        ox, oy = None, None
+        try:
+            payload = json.loads(msg.data)
+            ox = payload.get('x')
+            oy = payload.get('y')
+        except Exception:
+            pass
+
+        was_bypass = self.bypass_active
+        was_waiting = (self.obstacle_wait_sec > 0.0 or self.warning_sound_active or self.obstacle_detected)
+
+        self.obstacle_detected = False
+        self.obstacle_slow = False
+        self.obstacle_wait_sec = 0.0
+        self.last_beep_wait_sec = -10.0
+        self.snapshot_sent_for_stop = False
+        self.publish_warning_sound(False)
+
+        if ox is not None and oy is not None:
+            try:
+                fx, fy = float(ox), float(oy)
+                self.recent_alert_positions = [
+                    (px, py, pt) for (px, py, pt) in self.recent_alert_positions
+                    if math.hypot(px - fx, py - fy) > 0.85
+                ]
+            except Exception:
+                pass
+
+        if was_bypass:
+            self.bypass_active = False
+            self.bypass_waypoints = []
+            self.bypass_index = 0
+            self.bypass_cooldown_until = time.monotonic() + 1.2
+            self.rejoin_active_route_forward(allow_skip=True)
+            self.get_logger().info(
+                'Engel kaldırıldı; geçici dolaşma iptal edilip ana rotadaki ileri düğüme yumuşak bağlanılıyor.'
+            )
+        elif was_waiting:
+            self.rejoin_active_route_forward(allow_skip=False)
+            self.get_logger().info(
+                'Engel kaldırıldı; bekleme sayacı ve ikaz sıfırlandı, rotaya yumuşak devam ediliyor.'
+            )
 
     def command_fork_height(self, height_m: float):
         self.target_fork_height = max(0.0, min(0.18, float(height_m)))
@@ -814,26 +930,10 @@ class HybridMissionNode(Node):
     def execute_bypass_step(self) -> bool:
         if self.bypass_index >= len(self.bypass_waypoints):
             self.bypass_active = False
-            # Dolaşma sonrası geride kalan ara düğümleri atlayarak engele geri dönmeyi önle
-            while self.active_route and self.route_index < len(self.active_route) - 1:
-                wp_name = self.active_route[self.route_index]
-                nxt_name = self.active_route[self.route_index + 1]
-                wx, wy, _ = self.nodes[wp_name]
-                nx2, ny2, _ = self.nodes[nxt_name]
-                seg_dx = nx2 - wx
-                seg_dy = ny2 - wy
-                seg_len = math.hypot(seg_dx, seg_dy)
-                d_cur = math.hypot(wx - self.robot_x, wy - self.robot_y)
-                if seg_len > 1e-3:
-                    proj = ((self.robot_x - wx) * seg_dx + (self.robot_y - wy) * seg_dy) / seg_len
-                    if proj > 0.0 or d_cur < 0.65:
-                        self.current_node = wp_name
-                        self.route_index += 1
-                        continue
-                break
-            self.segment_start_xy = (self.robot_x, self.robot_y)
+            self.bypass_waypoints = []
+            self.rejoin_active_route_forward(allow_skip=True)
             self.bypass_cooldown_until = time.monotonic() + 2.0
-            self.get_logger().info('Engel başarıyla aşıldı, ana rotaya dönülüyor.')
+            self.get_logger().info('Engel başarıyla aşıldı, ana rotaya yumuşak dönülüyor.')
             return True
 
         tx, ty = self.bypass_waypoints[self.bypass_index]
@@ -848,19 +948,18 @@ class HybridMissionNode(Node):
         desired_yaw = math.atan2(dy, dx)
         heading_err = normalize_angle(desired_yaw - self.robot_yaw)
         max_w_eff = 0.50 if self.is_loaded else 0.70
-        cmd = Twist()
         if abs(heading_err) > 0.25:
-            cmd.linear.x = 0.0
-            cmd.angular.z = max(-max_w_eff, min(max_w_eff, 1.8 * heading_err))
+            target_v = 0.0
+            target_w = max(-max_w_eff, min(max_w_eff, 1.8 * heading_err))
         else:
             # Yön dolaşma hedefine bakarken yeni bir engel varsa dur
             if self.obstacle_detected and self.min_obstacle_dist < 0.35:
                 self.stop_robot()
                 return False
             spd = 0.20 if self.is_loaded else 0.28
-            cmd.linear.x = min(spd, max(0.08, 0.7 * dist))
-            cmd.angular.z = max(-max_w_eff, min(max_w_eff, 1.8 * heading_err))
-        self.pub_cmd_vel.publish(cmd)
+            target_v = min(spd, max(0.08, 0.7 * dist))
+            target_w = max(-max_w_eff, min(max_w_eff, 1.8 * heading_err))
+        self.publish_ramped_cmd(target_v, target_w)
         return False
 
     def send_plc_request(self, event_type: str, payload: str = '') -> bool:
@@ -925,8 +1024,7 @@ class HybridMissionNode(Node):
                 yaw_err = normalize_angle(tyaw - self.robot_yaw)
                 self.goal_yaw_error_deg = float(abs(math.degrees(yaw_err)))
                 if abs(yaw_err) > self.yaw_tol_rad:
-                    cmd.angular.z = max(-0.5, min(0.5, 1.8 * yaw_err))
-                    self.pub_cmd_vel.publish(cmd)
+                    self.publish_ramped_cmd(0.0, max(-0.5, min(0.5, 1.8 * yaw_err)))
                     return False
 
             self.current_node = target_name
@@ -947,23 +1045,23 @@ class HybridMissionNode(Node):
 
         turn_in_place_thresh = 0.65 if dist_to_target < 0.15 else 0.25
         if abs(heading_err) > turn_in_place_thresh:
-            cmd.linear.x = 0.0
-            cmd.angular.z = max(-max_w_eff, min(max_w_eff, 2.0 * heading_err))
-            self.pub_cmd_vel.publish(cmd)
+            target_v = 0.0
+            target_w = max(-max_w_eff, min(max_w_eff, 2.0 * heading_err))
+            self.publish_ramped_cmd(target_v, target_w)
             return False
 
         if is_reverse_dock:
             speed = min(self.dock_v, max(0.06, 0.65 * dist_to_target))
-            cmd.linear.x = -speed
+            target_v = -speed
             vision_corr = (0.7 * self.line_lat_err + 0.35 * self.line_yaw_err) if self.line_valid else 0.0
             ang = 2.2 * heading_err - 1.4 * cte + vision_corr
         else:
             speed = min(self.max_v * slow_scale, max(0.08, 0.85 * dist_to_target))
-            cmd.linear.x = speed
+            target_v = speed
             ang = 2.0 * heading_err - 1.5 * cte
 
-        cmd.angular.z = max(-max_w_eff, min(max_w_eff, ang))
-        self.pub_cmd_vel.publish(cmd)
+        target_w = max(-max_w_eff, min(max_w_eff, ang))
+        self.publish_ramped_cmd(target_v, target_w)
         return False
 
     # =========================================================================
@@ -1080,12 +1178,13 @@ class HybridMissionNode(Node):
         elif self.obstacle_wait_sec > 0.0 or self.warning_sound_active:
             if self.obstacle_wait_sec > 0.2:
                 self.get_logger().info(
-                    f'Engel {self.obstacle_wait_sec:.1f} sn içinde kalktı, rotaya devam ediliyor.'
+                    f'Engel {self.obstacle_wait_sec:.1f} sn içinde kalktı, rotaya yumuşak devam ediliyor.'
                 )
             self.obstacle_wait_sec = 0.0
             self.last_beep_wait_sec = -10.0
             self.snapshot_sent_for_stop = False
             self.publish_warning_sound(False)
+            self.rejoin_active_route_forward(allow_skip=False)
 
         if self.phase not in ('IDLE', 'CHARGING', 'COMPLETED', 'ALL_COMPLETED', 'WAIT_NEXT_MISSION'):
             self.battery_pct = max(5.0, self.battery_pct - self.battery_drain * self.control_dt)

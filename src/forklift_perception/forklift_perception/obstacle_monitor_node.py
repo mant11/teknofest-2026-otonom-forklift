@@ -17,7 +17,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from sensor_msgs.msg import LaserScan
 from geometry_msgs.msg import Twist, Vector3
-from std_msgs.msg import Bool, Float32
+from std_msgs.msg import Bool, Float32, String
 from forklift_interfaces.msg import RobotStatus
 
 
@@ -55,6 +55,8 @@ class ObstacleMonitorNode(Node):
             Twist, '/diff_drive_controller/cmd_vel_unstamped', self.cmd_cb, 10)
         self.sub_status = self.create_subscription(
             RobotStatus, '/robot/status', self.status_cb, 10)
+        self.sub_cleared = self.create_subscription(
+            String, '/safety/obstacle_cleared', self.obstacle_cleared_cb, 10)
 
         self.pub_stop = self.create_publisher(Bool, '/safety/obstacle_stop', 10)
         self.pub_slow = self.create_publisher(Bool, '/safety/obstacle_slow', 10)
@@ -73,6 +75,15 @@ class ObstacleMonitorNode(Node):
 
     def status_cb(self, msg: RobotStatus):
         self.is_loaded = bool(msg.is_loaded)
+
+    def obstacle_cleared_cb(self, _msg: String):
+        """Test engeli kaldırıldığında anında engel/yavaşlama bayrağını sıfırla (sonraki LiDAR taraması 0.18m korumasını sürdürür)."""
+        if self.obstacle_active or self.slow_active:
+            self.obstacle_active = False
+            self.slow_active = False
+            self.pub_stop.publish(Bool(data=False))
+            self.pub_slow.publish(Bool(data=False))
+            self.get_logger().info('Engel temizleme sinyali alındı; engel bayrağı sıfırlandı.')
 
     def watchdog_cb(self):
         if (time.monotonic() - self.last_scan_time) > self.scan_timeout_sec:

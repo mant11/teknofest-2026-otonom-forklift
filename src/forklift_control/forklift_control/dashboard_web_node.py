@@ -541,12 +541,22 @@ function renderCanvas() {
     });
   }
 
-  // Engel bildirim pinleri haritada
+  // Yalnızca aktif (kaldırılmamış) engel pinlerini haritada göster
+  const drawnObs = [];
+  if (stateData.active_obstacle && stateData.active_obstacle.active &&
+      stateData.active_obstacle.x !== null && stateData.active_obstacle.y !== null) {
+    drawnObs.push({ x: stateData.active_obstacle.x, y: stateData.active_obstacle.y, label: 'AKTİF ENGEL' });
+  }
   (stateData.obstacle_alerts || []).forEach(al => {
+    if (al.cleared || al.active === false) return;
+    if (drawnObs.some(o => Math.hypot(o.x - al.x, o.y - al.y) < 0.65)) return;
+    drawnObs.push({ x: al.x, y: al.y, label: `ENGEL #${al.alert_id}` });
+  });
+  drawnObs.forEach(al => {
     const p = worldToCanvas(al.x, al.y, w, h);
     ctx.beginPath();
     ctx.arc(p.x, p.y, 7, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(239,68,68,0.85)';
+    ctx.fillStyle = 'rgba(239,68,68,0.88)';
     ctx.fill();
     ctx.strokeStyle = '#fff';
     ctx.lineWidth = 1.5;
@@ -554,7 +564,7 @@ function renderCanvas() {
     ctx.fillStyle = '#fecaca';
     ctx.font = 'bold 9.5px sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(`ENGEL #${al.alert_id}`, p.x, p.y + 17);
+    ctx.fillText(al.label, p.x, p.y + 17);
   });
 
   // Kalıcı RFID işaretçileri
@@ -694,20 +704,21 @@ function updateUI(d) {
   document.getElementById('btnMode').textContent = manualActive ? 'Otomatik Mod' : 'Manuel Mod';
   document.querySelectorAll('.mbtn').forEach(b => b.disabled = !manualActive);
 
-  // Engel bildirimleri
+  // Engel bildirimleri (geçmiş korunur, kaldırılanlar etiketlenir)
   const alerts = d.obstacle_alerts || [];
   document.getElementById('alertCount').textContent = `${alerts.length} bildirim`;
-  if (alerts.length !== lastAlertCount) {
-    lastAlertCount = alerts.length;
+  const alertSig = alerts.map(a => `${a.alert_id}:${a.cleared ? 1 : 0}`).join(',');
+  if (alertSig !== lastAlertCount) {
+    lastAlertCount = alertSig;
     const alEl = document.getElementById('alertList');
     if (alerts.length === 0) {
       alEl.innerHTML = '<div style="color:#64748b;font-size:11.5px">Henüz engel bildirimi oluşmadı.</div>';
     } else {
       alEl.innerHTML = alerts.slice().reverse().map(a => `
-        <div class="alert-item">
+        <div class="alert-item" style="${a.cleared ? 'border-color:rgba(34,197,94,0.35);opacity:0.86' : ''}">
           <img src="data:image/jpeg;base64,${a.image_b64 || ''}" alt="Engel fotoğrafı">
           <div class="alert-meta">
-            <strong style="color:#fbbf24">${a.title} #${a.alert_id} (${a.timestamp})</strong>
+            <strong style="color:${a.cleared ? '#4ade80' : '#fbbf24'}">${a.title} #${a.alert_id} (${a.timestamp}) ${a.cleared ? '[Kaldırıldı]' : '[Aktif]'}</strong>
             <span>Konum: <b>(${a.x.toFixed(2)}, ${a.y.toFixed(2)}) m</b></span>
             <span>Mesafe: ${a.distance_m.toFixed(2)} m | Durum: ${a.is_loaded ? 'Yüklü' : 'Boş'}</span>
           </div>
@@ -771,6 +782,9 @@ async function sendObsTest(action) {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action })
   });
+  await pollState();
+  await pollMap();
+  setTimeout(() => { pollState(); pollMap(); }, 350);
 }
 
 async function sendCtrl(action) {
@@ -846,6 +860,7 @@ class DashboardWebNode(Node):
         self.scan_pts = []
         self.rfid_tags = []
         self.obstacle_alerts = []
+        self.active_test_obstacle = {'active': False, 'x': None, 'y': None, 'name': 'panel_test_obstacle'}
         self.warning_sound = {'active': False}
         self.penalties = {'total_penalty_points': 0, 'counts': {}, 'events': []}
         self.electrical = {'voltage_v': 52.0, 'current_a': 2.4, 'power_w': 125.0, 'battery_pct': 100.0}
@@ -881,6 +896,7 @@ class DashboardWebNode(Node):
         self.pub_battery = self.create_publisher(Float32, '/gui/set_battery', 10)
         self.pub_manual_vel = self.create_publisher(Twist, '/gui/manual_cmd_vel', 10)
         self.pub_fork_target = self.create_publisher(Float32, '/gui/fork_target_height', 10)
+        self.pub_obs_cleared = self.create_publisher(String, '/safety/obstacle_cleared', 10)
 
         self.httpd = None
         self.http_thread = threading.Thread(target=self._run_http_server, daemon=True)
@@ -998,10 +1014,19 @@ class DashboardWebNode(Node):
     def obs_alert_cb(self, msg: String):
         try:
             al = json.loads(msg.data)
+            al['active'] = True
+            al['cleared'] = False
             with self.lock:
                 self.obstacle_alerts.append(al)
                 if len(self.obstacle_alerts) > 15:
                     self.obstacle_alerts = self.obstacle_alerts[-15:]
+                if not self.active_test_obstacle.get('active'):
+                    self.active_test_obstacle = {
+                        'active': True,
+                        'x': al.get('x'),
+                        'y': al.get('y'),
+                        'name': 'detected_obstacle',
+                    }
         except Exception:
             pass
 
@@ -1068,6 +1093,7 @@ class DashboardWebNode(Node):
                 'scan_pts': list(self.scan_pts),
                 'rfid_tags': list(self.rfid_tags),
                 'obstacle_alerts': list(self.obstacle_alerts),
+                'active_obstacle': dict(self.active_test_obstacle),
                 'warning_sound': dict(self.warning_sound),
                 'penalties': dict(self.penalties),
                 'electrical': dict(self.electrical),
@@ -1100,13 +1126,62 @@ class DashboardWebNode(Node):
         source = str(data.get('source', 'panel_test')).strip() or 'panel_test'
         self.pub_rfid_raw.publish(String(data=json.dumps({'tag_id': tag_id, 'source': source}, ensure_ascii=False)))
 
-    def handle_obstacle_test(self, data: dict):
+    def _run_ign_service(self, service: str, reqtype: str, req: str, timeout_s: float = 2.5) -> bool:
+        try:
+            res = subprocess.run(
+                [
+                    'ign', 'service', '-s', service,
+                    '--reqtype', reqtype,
+                    '--reptype', 'ignition.msgs.Boolean',
+                    '--timeout', str(int(timeout_s * 1000)),
+                    '--req', req,
+                ],
+                capture_output=True, text=True, timeout=timeout_s + 1.0
+            )
+            return res.returncode == 0 and ('data: true' in (res.stdout or '').lower())
+        except Exception as exc:
+            self.get_logger().warn(f'Gazebo servisi başarısız ({service}): {exc}')
+            return False
+
+    def _remove_gazebo_model(self, model_name: str) -> bool:
+        removed = self._run_ign_service(
+            '/world/teknofest_factory/remove',
+            'ignition.msgs.Entity',
+            f'name: "{model_name}", type: MODEL',
+            timeout_s=2.5,
+        )
+        if not removed:
+            # Model silinemediyse önce saha dışına taşı, ardından silmeyi bir kez daha dene
+            self._run_ign_service(
+                '/world/teknofest_factory/set_pose',
+                'ignition.msgs.Pose',
+                f'name: "{model_name}", position: {{x: 99.0, y: 99.0, z: -10.0}}',
+                timeout_s=1.5,
+            )
+            removed = self._run_ign_service(
+                '/world/teknofest_factory/remove',
+                'ignition.msgs.Entity',
+                f'name: "{model_name}", type: MODEL',
+                timeout_s=2.0,
+            )
+        return removed
+
+    def handle_obstacle_test(self, data: dict) -> dict:
         action = str(data.get('action', '')).strip()
         if action == 'spawn':
+            # Önce eski test engelini kaldır ki sahnede kopya/artık model kalmasın
+            self._remove_gazebo_model('panel_test_obstacle')
+            try:
+                dist = float(data.get('distance', 1.25))
+            except Exception:
+                dist = 1.25
+            dist = max(0.75, min(2.50, dist))
+
             with self.lock:
                 rx, ry, ryaw = self.pose_x, self.pose_y, self.pose_yaw
-            ox = rx + 0.85 * math.cos(ryaw)
-            oy = ry + 0.85 * math.sin(ryaw)
+            ox = max(-6.45, min(6.45, rx + dist * math.cos(ryaw)))
+            oy = max(-4.05, min(4.05, ry + dist * math.sin(ryaw)))
+
             sdf = (
                 '<sdf version="1.8"><model name="panel_test_obstacle"><static>true</static>'
                 f'<pose>{ox:.3f} {oy:.3f} 0.40 0 0 0</pose>'
@@ -1115,21 +1190,77 @@ class DashboardWebNode(Node):
                 '<material><ambient>0.95 0.78 0.05 1</ambient><diffuse>0.95 0.78 0.05 1</diffuse></material></visual>'
                 '</link></model></sdf>'
             )
-            subprocess.Popen(
-                ['ign', 'service', '-s', '/world/teknofest_factory/create',
-                 '--reqtype', 'ignition.msgs.EntityFactory',
-                 '--reptype', 'ignition.msgs.Boolean',
-                 '--timeout', '3000', '--req', f"sdf: '{sdf}'"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            ok = self._run_ign_service(
+                '/world/teknofest_factory/create',
+                'ignition.msgs.EntityFactory',
+                f"sdf: '{sdf}'",
+                timeout_s=3.0,
             )
+            if ok:
+                with self.lock:
+                    self.active_test_obstacle = {
+                        'active': True,
+                        'x': round(ox, 2),
+                        'y': round(oy, 2),
+                        'name': 'panel_test_obstacle',
+                    }
+                self.get_logger().info(f'Test engeli sahneye bırakıldı: ({ox:.2f}, {oy:.2f}) m.')
+            return {'ok': ok, 'action': 'spawn', 'x': round(ox, 2), 'y': round(oy, 2)}
+
         elif action == 'remove':
-            subprocess.Popen(
-                ['ign', 'service', '-s', '/world/teknofest_factory/remove',
-                 '--reqtype', 'ignition.msgs.Entity',
-                 '--reptype', 'ignition.msgs.Boolean',
-                 '--timeout', '3000', '--req', 'name: "panel_test_obstacle", type: MODEL'],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            with self.lock:
+                ox = self.active_test_obstacle.get('x')
+                oy = self.active_test_obstacle.get('y')
+                if ox is None or oy is None:
+                    for al in reversed(self.obstacle_alerts):
+                        if not al.get('cleared'):
+                            ox, oy = al.get('x'), al.get('y')
+                            break
+
+            removed_main = self._remove_gazebo_model('panel_test_obstacle')
+            self._remove_gazebo_model('test_obstacle_box')
+
+            now_str = time.strftime('%H:%M:%S')
+            with self.lock:
+                self.active_test_obstacle = {
+                    'active': False,
+                    'x': None,
+                    'y': None,
+                    'name': 'panel_test_obstacle',
+                }
+                self.warning_sound = {
+                    'active': False,
+                    'type': 'CLEAR',
+                    'elapsed_sec': 0.0,
+                    'wait_limit_sec': 15.0,
+                    'remaining_sec': 15.0,
+                    'is_loaded': bool(self.status.is_loaded),
+                    'freq_hz': 880,
+                    'timestamp': now_str,
+                }
+                self.status.obstacle_detected = False
+                if self.min_obs_dist < 1.5:
+                    self.min_obs_dist = 3.0
+                # Geçmiş engel bildirimleri korunur, aktif harita işaretleri temizlenir
+                for al in self.obstacle_alerts:
+                    al['active'] = False
+                    al['cleared'] = True
+
+            clear_payload = {
+                'cleared': True,
+                'x': ox,
+                'y': oy,
+                'radius': 0.75,
+                'source': 'panel_remove',
+                'timestamp': now_str,
+            }
+            self.pub_obs_cleared.publish(String(data=json.dumps(clear_payload, ensure_ascii=False)))
+            self.get_logger().info(
+                f'Test engeli sahneden ve panelden temizlendi (silindi={removed_main}, konum=({ox}, {oy})).'
             )
+            return {'ok': True, 'action': 'remove', 'removed': removed_main, 'active_obstacle': False}
+
+        return {'ok': False, 'action': action}
 
     def _run_http_server(self):
         node_ref = self
@@ -1176,8 +1307,8 @@ class DashboardWebNode(Node):
                     node_ref.handle_rfid_test(data)
                     self._send_json({'ok': True})
                 elif self.path.startswith('/api/obstacle_test'):
-                    node_ref.handle_obstacle_test(data)
-                    self._send_json({'ok': True})
+                    res = node_ref.handle_obstacle_test(data)
+                    self._send_json(res)
                 elif self.path.startswith('/api/control'):
                     node_ref.handle_control(data)
                     self._send_json({'ok': True})

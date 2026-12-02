@@ -12,6 +12,7 @@ Canlı 2B LiDAR Haritalama (OccupancyGrid /map) ve Robot İz (Trail) Düğümü
 - /mission/robot_trail (nav_msgs/Path) ile robotun kat ettiği gerçek izi yayınlar.
 """
 
+import json
 import math
 import numpy as np
 import rclpy
@@ -21,6 +22,7 @@ from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPo
 from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import OccupancyGrid, Odometry, Path
 from sensor_msgs.msg import LaserScan
+from std_msgs.msg import String
 
 
 def euler_from_quaternion(qx: float, qy: float, qz: float, qw: float) -> float:
@@ -91,6 +93,8 @@ class LiveMapBuilderNode(Node):
             Odometry, '/diff_drive_controller/odom', self.odom_cb, 20)
         self.sub_scan = self.create_subscription(
             LaserScan, '/scan', self.scan_cb, 10)
+        self.sub_cleared = self.create_subscription(
+            String, '/safety/obstacle_cleared', self.obstacle_cleared_cb, 10)
 
         self.timer_pub = self.create_timer(0.5, self.publish_outputs)
 
@@ -138,6 +142,42 @@ class LiveMapBuilderNode(Node):
         self.robot_y = self.spawn_y + ox * s + oy * c
         self.robot_yaw = math.atan2(math.sin(self.spawn_yaw + oyaw), math.cos(self.spawn_yaw + oyaw))
         self._record_trail(self.robot_x, self.robot_y, self.robot_yaw)
+
+    def obstacle_cleared_cb(self, msg: String):
+        """Dinamik engel kaldırıldığında haritadaki hayalet doluluk hücrelerini (sabit duvarlara dokunmadan) temizle."""
+        try:
+            data = json.loads(msg.data)
+            ox = data.get('x')
+            oy = data.get('y')
+            radius = float(data.get('radius', 0.75))
+        except Exception:
+            return
+        if ox is None or oy is None:
+            return
+        ox = float(ox)
+        oy = float(oy)
+        x_min = max(0, int(math.floor((ox - radius - self.origin_x) / self.res)))
+        x_max = min(self.grid_w - 1, int(math.ceil((ox + radius - self.origin_x) / self.res)))
+        y_min = max(0, int(math.floor((oy - radius - self.origin_y) / self.res)))
+        y_max = min(self.grid_h - 1, int(math.ceil((oy + radius - self.origin_y) / self.res)))
+        if x_max < x_min or y_max < y_min:
+            return
+
+        xs = self.origin_x + (np.arange(x_min, x_max + 1, dtype=np.float32) + 0.5) * self.res
+        ys = self.origin_y + (np.arange(y_min, y_max + 1, dtype=np.float32) + 0.5) * self.res
+        gx_grid, gy_grid = np.meshgrid(xs, ys)
+        in_circle = ((gx_grid - ox) ** 2 + (gy_grid - oy) ** 2) <= (radius ** 2)
+        # Sabit dış duvarlar ve orta bölme duvarı korunur
+        is_outer_wall = (np.abs(gx_grid) > 6.72) | (np.abs(gy_grid) > 4.22)
+        is_mid_wall = (np.abs(gx_grid) < 0.28) & ((gy_grid > -0.22) | (gy_grid < -1.78))
+        clear_mask = in_circle & (~is_outer_wall) & (~is_mid_wall)
+
+        sub_lo = self.log_odds[y_min:y_max + 1, x_min:x_max + 1]
+        sub_seen = self.seen_mask[y_min:y_max + 1, x_min:x_max + 1]
+        sub_lo[clear_mask] = -2.5
+        sub_seen[clear_mask] = True
+        self.publish_outputs()
+        self.get_logger().info(f'Dinamik engel harita hücreleri temizlendi: ({ox:.2f}, {oy:.2f}) m.')
 
     def scan_cb(self, msg: LaserScan):
         if not self.pose_ready:
@@ -187,9 +227,9 @@ class LiveMapBuilderNode(Node):
                 gx = gx[in_b]
                 gy = gy[in_b]
                 self.seen_mask[gy, gx] = True
-                self.log_odds[gy, gx] = np.maximum(-4.0, self.log_odds[gy, gx] - 0.30)
+                self.log_odds[gy, gx] = np.maximum(-4.0, self.log_odds[gy, gx] - 0.65)
 
-        # Engel / duvar vuruş hücreleri
+        # Engel / duvar vuruş hücreleri (dinamik engellerin hızlı silinmesi için tavan 3.5)
         if np.any(valid_hit):
             hx = lx + r_sub[valid_hit] * cos_a[valid_hit]
             hy = ly + r_sub[valid_hit] * sin_a[valid_hit]
@@ -199,7 +239,7 @@ class LiveMapBuilderNode(Node):
             gx = gx[in_b]
             gy = gy[in_b]
             self.seen_mask[gy, gx] = True
-            self.log_odds[gy, gx] = np.minimum(6.0, self.log_odds[gy, gx] + 1.35)
+            self.log_odds[gy, gx] = np.minimum(3.5, self.log_odds[gy, gx] + 1.25)
 
     def publish_outputs(self):
         now = self.get_clock().now().to_msg()
