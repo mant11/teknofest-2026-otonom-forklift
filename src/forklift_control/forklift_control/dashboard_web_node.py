@@ -252,6 +252,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     cursor: pointer;
   }
   .rec-chip:hover { background: #0c4a6e; border-color: #38bdf8; }
+  .rec-chip.active { background: #0369a1; border-color: #7dd3fc; color: #fff; }
   .rec-modal {
     display: none;
     position: absolute;
@@ -926,10 +927,12 @@ async function sendFork(height) {
 
 let lastVideoSig = '';
 let cachedVideos = [];
+let activeVideoName = '';
 
 function openRecPlayer(idx) {
   const v = cachedVideos[idx];
   if (!v) return;
+  activeVideoName = v.filename;
   const modal = document.getElementById('recModal');
   const vid = document.getElementById('recVideoEl');
   document.getElementById('recModalTitle').textContent =
@@ -937,6 +940,13 @@ function openRecPlayer(idx) {
   document.getElementById('recModalMeta').textContent =
     `Saat: ${v.timestamp || '-'} | Konum: (${Number(v.x || 0).toFixed(2)}, ${Number(v.y || 0).toFixed(2)}) m | ` +
     `Kare: ${v.frames || '-'} | Süre: ${Number(v.duration_sec || 0).toFixed(1)} sn | Dosya: ${v.filename}`;
+  document.querySelectorAll('.rec-chip').forEach((el, i) => {
+    el.classList.toggle('active', i === idx);
+  });
+  vid.onerror = () => {
+    document.getElementById('recModalMeta').textContent =
+      `Video oynatma hatası (${v.filename}) — Saat: ${v.timestamp || '-'} | Konum: (${Number(v.x || 0).toFixed(2)}, ${Number(v.y || 0).toFixed(2)}) m`;
+  };
   vid.src = v.url;
   vid.load();
   modal.className = 'rec-modal show';
@@ -944,13 +954,22 @@ function openRecPlayer(idx) {
 }
 
 function closeRecPlayer() {
+  activeVideoName = '';
   const modal = document.getElementById('recModal');
   const vid = document.getElementById('recVideoEl');
+  vid.onerror = null;
   vid.pause();
   vid.removeAttribute('src');
   vid.load();
   modal.className = 'rec-modal';
+  document.querySelectorAll('.rec-chip.active').forEach(el => el.classList.remove('active'));
 }
+
+window.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && document.getElementById('recModal').classList.contains('show')) {
+    closeRecPlayer();
+  }
+});
 
 async function pollVideos() {
   try {
@@ -967,8 +986,8 @@ async function pollVideos() {
     if (list.length === 0) {
       box.innerHTML = '<span style="font-size:11px;color:#64748b">Henüz görev kaydı bulunmuyor.</span>';
     } else {
-      box.innerHTML = list.slice(0, 14).map((v, i) => `
-        <button class="rec-chip" onclick="openRecPlayer(${i})" title="${v.filename}">
+      box.innerHTML = list.slice(0, 30).map((v, i) => `
+        <button class="rec-chip${v.filename === activeVideoName ? ' active' : ''}" onclick="openRecPlayer(${i})" title="${v.filename}">
           ▶ ${v.time_short || v.timestamp} | ${v.station} (${v.stage}) | (${Number(v.x || 0).toFixed(2)}, ${Number(v.y || 0).toFixed(2)}) m
         </button>
       `).join('');
@@ -1365,11 +1384,16 @@ class DashboardWebNode(Node):
         if fn.lower().endswith('.avi'):
             return src_path, 'video/x-msvideo'
 
-        # MP4 zaten H.264 (avc1) ise doğrudan sun
+        # MP4 zaten H.264 (avc1) ise doğrudan sun (moov atomu sonda olabileceğinden baş + son 64KB kontrol edilir)
         try:
+            fsize = os.path.getsize(src_path)
             with open(src_path, 'rb') as f:
                 head = f.read(65536)
-            if b'avc1' in head:
+                tail = b''
+                if fsize > 65536:
+                    f.seek(max(0, fsize - 65536))
+                    tail = f.read(65536)
+            if b'avc1' in head or b'avc1' in tail:
                 return src_path, 'video/mp4'
         except Exception:
             return src_path, 'video/mp4'
@@ -1378,8 +1402,13 @@ class DashboardWebNode(Node):
         cache_dir = os.path.join(self.video_record_dir, '.web_cache')
         cache_path = os.path.join(cache_dir, fn)
         with self.transcode_lock:
-            if os.path.isfile(cache_path) and os.path.getsize(cache_path) > 1024:
+            if (
+                os.path.isfile(cache_path)
+                and os.path.getsize(cache_path) > 1024
+                and os.path.getmtime(cache_path) >= os.path.getmtime(src_path)
+            ):
                 return cache_path, 'video/mp4'
+            tmp_path = cache_path + '.tmp.mp4'
             try:
                 os.makedirs(cache_dir, exist_ok=True)
                 cap = cv2.VideoCapture(src_path)
@@ -1388,7 +1417,6 @@ class DashboardWebNode(Node):
                 fps = cap.get(cv2.CAP_PROP_FPS) or 15.0
                 w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
                 h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-                tmp_path = cache_path + '.tmp.mp4'
                 out = cv2.VideoWriter(tmp_path, cv2.VideoWriter_fourcc(*'avc1'), fps, (w, h))
                 if not out.isOpened():
                     cap.release()
@@ -1406,6 +1434,12 @@ class DashboardWebNode(Node):
                     return cache_path, 'video/mp4'
             except Exception:
                 pass
+            finally:
+                if os.path.isfile(tmp_path):
+                    try:
+                        os.remove(tmp_path)
+                    except Exception:
+                        pass
         return src_path, 'video/mp4'
 
     def get_state_dict(self) -> dict:
@@ -1691,6 +1725,82 @@ class DashboardWebNode(Node):
                 self.end_headers()
                 self.wfile.write(body)
 
+            def _serve_video(self, send_body: bool = True):
+                raw_name = self.path[len('/api/video/'):]
+                vpath, ctype = node_ref.resolve_playable_video_path(raw_name)
+                if not vpath:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                try:
+                    fsize = os.path.getsize(vpath)
+                    if fsize <= 0:
+                        self.send_response(404)
+                        self.end_headers()
+                        return
+                    range_hdr = self.headers.get('Range')
+                    start = 0
+                    end = fsize - 1
+                    code = 200
+                    if range_hdr and range_hdr.startswith('bytes='):
+                        rng = range_hdr[6:].split(',')[0].strip()
+                        if '-' in rng:
+                            s_str, e_str = rng.split('-', 1)
+                            if not s_str and e_str:
+                                suffix = int(e_str)
+                                if suffix <= 0:
+                                    self.send_response(416)
+                                    self.send_header('Content-Range', f'bytes */{fsize}')
+                                    self.end_headers()
+                                    return
+                                start = max(0, fsize - suffix)
+                                end = fsize - 1
+                                code = 206
+                            else:
+                                start = int(s_str) if s_str else 0
+                                end = min(fsize - 1, int(e_str)) if e_str else (fsize - 1)
+                                if start < 0 or start >= fsize or start > end:
+                                    self.send_response(416)
+                                    self.send_header('Content-Range', f'bytes */{fsize}')
+                                    self.end_headers()
+                                    return
+                                code = 206
+                    length = (end - start) + 1
+                    self.send_response(code)
+                    self.send_header('Content-Type', ctype)
+                    self.send_header('Accept-Ranges', 'bytes')
+                    self.send_header('Content-Length', str(length))
+                    if code == 206:
+                        self.send_header('Content-Range', f'bytes {start}-{end}/{fsize}')
+                    self.send_header('Cache-Control', 'no-store')
+                    self.end_headers()
+                    if not send_body:
+                        return
+                    with open(vpath, 'rb') as vf:
+                        vf.seek(start)
+                        rem = length
+                        while rem > 0:
+                            chunk = vf.read(min(65536, rem))
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                            rem -= len(chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                except ValueError:
+                    self.send_response(416)
+                    self.end_headers()
+                except Exception:
+                    self.send_response(500)
+                    self.end_headers()
+
+            def do_HEAD(self):
+                if self.path.startswith('/api/video/'):
+                    self._serve_video(send_body=False)
+                else:
+                    self.send_response(200 if self.path in ('/', '/index.html', '/api/state', '/api/videos') else 404)
+                    self.end_headers()
+
             def do_GET(self):
                 if self.path in ('/', '/index.html'):
                     body = DASHBOARD_HTML.encode('utf-8')
@@ -1708,51 +1818,7 @@ class DashboardWebNode(Node):
                 elif self.path.startswith('/api/videos'):
                     self._send_json(node_ref.list_recorded_videos())
                 elif self.path.startswith('/api/video/'):
-                    raw_name = self.path[len('/api/video/'):]
-                    vpath, ctype = node_ref.resolve_playable_video_path(raw_name)
-                    if not vpath:
-                        self.send_response(404)
-                        self.end_headers()
-                        return
-                    try:
-                        fsize = os.path.getsize(vpath)
-                        range_hdr = self.headers.get('Range')
-                        start = 0
-                        end = fsize - 1
-                        code = 200
-                        if range_hdr and range_hdr.startswith('bytes='):
-                            rng = range_hdr[6:].split(',')[0].strip()
-                            if '-' in rng:
-                                s_str, e_str = rng.split('-', 1)
-                                if s_str:
-                                    start = max(0, int(s_str))
-                                if e_str:
-                                    end = min(fsize - 1, int(e_str))
-                                if start <= end < fsize:
-                                    code = 206
-                        length = (end - start) + 1
-                        self.send_response(code)
-                        self.send_header('Content-Type', ctype)
-                        self.send_header('Accept-Ranges', 'bytes')
-                        self.send_header('Content-Length', str(length))
-                        if code == 206:
-                            self.send_header('Content-Range', f'bytes {start}-{end}/{fsize}')
-                        self.send_header('Cache-Control', 'no-store')
-                        self.end_headers()
-                        with open(vpath, 'rb') as vf:
-                            vf.seek(start)
-                            rem = length
-                            while rem > 0:
-                                chunk = vf.read(min(65536, rem))
-                                if not chunk:
-                                    break
-                                self.wfile.write(chunk)
-                                rem -= len(chunk)
-                    except (BrokenPipeError, ConnectionResetError):
-                        pass
-                    except Exception:
-                        self.send_response(500)
-                        self.end_headers()
+                    self._serve_video(send_body=True)
                 else:
                     self.send_response(404)
                     self.end_headers()

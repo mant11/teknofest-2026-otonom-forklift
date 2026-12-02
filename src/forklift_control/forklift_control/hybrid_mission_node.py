@@ -1324,11 +1324,15 @@ class HybridMissionNode(Node):
         self.pub_cmd_vel.publish(Twist())
 
     def publish_ramped_cmd(self, target_v: float, target_w: float):
-        """Boş ve yüklü limitlere uygun, ani hız/yön sıçramasını önleyen hız rampası."""
+        """Boş/yüklü ve çatal yüksekliği bağlamına uygun, ani hız/yön sıçramasını önleyen hız rampası."""
         gentle = (time.monotonic() < self.resume_ramp_until)
-        if self.is_loaded:
+        fork_ctx = self.get_fork_load_context()
+        if fork_ctx['is_loaded']:
             acc_v = 0.28 if gentle else 0.45
             acc_w = 0.72 if gentle else 1.15
+        elif fork_ctx['fork_raised']:
+            acc_v = 0.32 if gentle else 0.56
+            acc_w = 0.84 if gentle else 1.38
         else:
             acc_v = 0.36 if gentle else 0.70
             acc_w = 0.95 if gentle else 1.65
@@ -1713,6 +1717,13 @@ class HybridMissionNode(Node):
         self.bypass_index = 0
         self.bypass_obstacle_xy = (obs_x, obs_y)
         self.bypass_seg_start = (self.robot_x, self.robot_y)
+        now_m = time.monotonic()
+        if self._is_on_line_or_paper_zone(False):
+            self.line_alignment_breakout_active = True
+            self.line_breakout_until = max(self.line_breakout_until, now_m + 4.5)
+            self.stance_mode = 'LINE_OBSTACLE_BREAKOUT'
+        self.flexible_stance_until = max(self.flexible_stance_until, now_m + 4.0)
+        self._publish_stance_state(fork_ctx)
         self._publish_bypass_ros_path(self.bypass_waypoints)
         self.publish_warning_sound(False)
         self.obstacle_detected = False
@@ -1727,6 +1738,7 @@ class HybridMissionNode(Node):
         )
 
     def execute_bypass_step(self) -> bool:
+        fork_ctx = self.get_fork_load_context()
         if self.bypass_index >= len(self.bypass_waypoints):
             self.stop_robot()
             self.bypass_active = False
@@ -1734,36 +1746,48 @@ class HybridMissionNode(Node):
             self.bypass_obstacle_xy = None
             self.rejoin_active_route_forward(allow_skip=True)
             self.publish_ros_path(self.active_route)
-            self.bypass_cooldown_until = time.monotonic() + 2.0
+            now_m = time.monotonic()
+            self.bypass_cooldown_until = now_m + 2.0
+            self.flexible_stance_until = max(self.flexible_stance_until, now_m + 3.0)
+            if self.stance_mode == 'NORMAL':
+                self.stance_mode = 'FLEX_OFFSET'
+            self._publish_stance_state(fork_ctx)
             self.get_logger().info('Engel geniş yan koridordan güvenle aşıldı, hedef hattına yumuşak bağlanıldı.')
             return True
 
         tx, ty = self.bypass_waypoints[self.bypass_index]
+        sx, sy = self.bypass_seg_start
         dx = tx - self.robot_x
         dy = ty - self.robot_y
         dist = math.hypot(dx, dy)
-        if dist <= 0.12:
+        seg_dx = tx - sx
+        seg_dy = ty - sy
+        seg_len = math.hypot(seg_dx, seg_dy)
+        bypass_along_rem = ((dx * seg_dx + dy * seg_dy) / seg_len) if seg_len > 1e-3 else dist
+        if dist <= 0.12 or (dist <= 0.24 and bypass_along_rem < -0.02):
             self.bypass_seg_start = (tx, ty)
             self.bypass_index += 1
             return False
 
         desired_yaw = math.atan2(dy, dx)
         heading_err = normalize_angle(desired_yaw - self.robot_yaw)
-        max_w_eff = 0.50 if self.is_loaded else 0.70
+        max_w_eff = min(0.50 if fork_ctx['is_loaded'] else 0.70, fork_ctx['max_w_eff'])
+        turn_scale = 0.60 if (not fork_ctx['rear_safe_for_turn']) else 1.0
         hard_d = float((self.latest_obstacle_info or {}).get('hard_stop_dist', self.min_obstacle_dist))
-        bypass_blocked = bool((self.raw_obstacle_stop and self.min_obstacle_dist < 0.38) or (hard_d <= self.hard_stop_thresh))
-        if abs(heading_err) > 0.25:
+        bypass_stop_d = 0.44 if fork_ctx['is_loaded'] else (0.40 if fork_ctx['fork_raised'] else 0.38)
+        bypass_blocked = bool((self.raw_obstacle_stop and self.min_obstacle_dist < bypass_stop_d) or (hard_d <= self.hard_stop_thresh))
+        if abs(heading_err) > 0.28:
             self.obstacle_detected = bool(hard_d <= self.hard_stop_thresh)
             target_v = 0.0
-            target_w = max(-max_w_eff, min(max_w_eff, 1.8 * heading_err))
+            target_w = max(-max_w_eff * turn_scale, min(max_w_eff * turn_scale, 1.8 * heading_err))
         else:
             # 0.18 m ön LiDAR emniyet sınırı ve bypass sırasında yeni engele karşı koruma
             self.obstacle_detected = bypass_blocked
             if bypass_blocked:
                 self.stop_robot()
                 return False
-            base_spd = 0.22 if self.is_loaded else 0.30
-            spd = base_spd * max(0.35, self.raw_speed_scale)
+            base_spd = 0.22 if fork_ctx['is_loaded'] else (0.26 if fork_ctx['fork_raised'] else 0.30)
+            spd = min(fork_ctx['max_v_eff'], base_spd) * max(0.35, self.raw_speed_scale)
             target_v = min(spd, max(0.08, 0.75 * dist))
             target_w = max(-max_w_eff, min(max_w_eff, 1.8 * heading_err))
         self.publish_ramped_cmd(target_v, target_w)
@@ -1831,6 +1855,22 @@ class HybridMissionNode(Node):
         }
         self.pub_stance.publish(String(data=json.dumps(payload, ensure_ascii=False)))
 
+    def _is_on_line_or_paper_zone(self, is_reverse_dock: bool) -> bool:
+        """Robotun kağıt/renkli şerit veya istasyon yanaşma/çıkış hattı üzerinde olup olmadığını belirler."""
+        if self.line_valid or is_reverse_dock:
+            return True
+        if self.active_route and self.route_index < len(self.active_route):
+            t_name = self.active_route[self.route_index]
+            p_name = self.active_route[self.route_index - 1] if self.route_index > 0 else self.current_node
+            if (p_name, t_name) in self.reverse_dock_segments or (t_name, p_name) in self.reverse_dock_segments:
+                return True
+        rx, ry = self.robot_x, self.robot_y
+        if 0.90 <= ry <= 2.65 and any(abs(rx - sx) <= 0.38 for sx in (-5.20, -3.60, -2.00)):
+            return True
+        if 3.60 <= rx <= 5.35 and any(abs(ry - sy) <= 0.38 for sy in (2.20, -1.00, -3.20)):
+            return True
+        return False
+
     def _update_line_obstacle_lock_breakout(self, is_reverse_dock: bool, fork_ctx: dict):
         """
         Kağıt/çizgi üstünden geçerken engel çıktığında robotun çizgiye düz hizalanmaya çalışıp
@@ -1842,7 +1882,7 @@ class HybridMissionNode(Node):
             or self.last_corridor_eval.get('path_blocked', False)
             or (self.min_obstacle_dist <= max(1.25, fork_ctx['safe_stop_m'] + 0.55))
         )
-        on_line_zone = bool(self.line_valid or is_reverse_dock)
+        on_line_zone = self._is_on_line_or_paper_zone(is_reverse_dock)
 
         if on_line_zone and near_obs:
             if not self.line_alignment_breakout_active:
@@ -1853,11 +1893,13 @@ class HybridMissionNode(Node):
                     f'(çatal: {fork_ctx["fork_pos_m"]*100:.1f} cm, yüklü: {fork_ctx["is_loaded"]}, '
                     f'kuyruk payı: {fork_ctx["tail_overhang_m"]:.2f} m).'
                 )
+                self._publish_stance_state(fork_ctx)
             self.line_breakout_until = max(self.line_breakout_until, now_m + 3.5)
         elif self.line_alignment_breakout_active and (now_m > self.line_breakout_until) and (not near_obs):
             self.line_alignment_breakout_active = False
             if self.stance_mode == 'LINE_OBSTACLE_BREAKOUT':
                 self.stance_mode = 'NORMAL'
+                self._publish_stance_state(fork_ctx)
 
     def _reset_loop_tracker(self):
         self.heading_flip_times.clear()
@@ -1908,6 +1950,9 @@ class HybridMissionNode(Node):
         is_precision_dock = (
             self.phase == 'ADV_MOVING'
             and str((self.active_step or {}).get('action', 'visit')) in ('pickup', 'dropoff')
+            and self.route_index == len(self.active_route) - 1
+        ) or (
+            self.phase in ('GO_TO_PICKUP', 'GO_TO_DROPOFF')
             and self.route_index == len(self.active_route) - 1
         )
 
@@ -1996,20 +2041,33 @@ class HybridMissionNode(Node):
         # Salınım / kilitlenme tespiti ve esnek toparlanma
         flex_accept = self._check_and_recover_motion_loop(heading_err, dist_to_target, target_name, fork_ctx)
 
-        reached_xy = flex_accept or (dist_to_target <= self.pos_tol) or (
+        is_final_wp = (self.route_index == len(self.active_route) - 1)
+        is_door_node = target_name in ('q5', 'q6')
+        is_precision_dock = (
+            self.phase == 'ADV_MOVING'
+            and str((self.active_step or {}).get('action', 'visit')) in ('pickup', 'dropoff')
+            and is_final_wp
+        ) or (self.phase in ('GO_TO_PICKUP', 'GO_TO_DROPOFF') and is_final_wp)
+
+        # Bypass sonrası veya momentum kaynaklı hedef aşımı (along_rem < 0) salınım koruması
+        overshoot_passed = False
+        if (not is_final_wp) and (not is_door_node) and (not is_reverse_dock) and (along_rem < -0.02) and (dist_to_target <= 0.45):
+            overshoot_passed = True
+        elif (not is_precision_dock) and (not is_door_node) and (along_rem < -0.01) and (dist_to_target <= (0.28 if flex_active else 0.14)):
+            overshoot_passed = True
+        elif is_precision_dock and (along_rem < 0.0) and (dist_to_target <= 0.065):
+            overshoot_passed = True
+
+        reached_xy = flex_accept or overshoot_passed or (dist_to_target <= self.pos_tol) or (
             dist_to_target <= 0.06 and along_rem <= 0.01
         )
         if reached_xy:
-            if self.route_index == len(self.active_route) - 1:
+            if is_final_wp:
                 yaw_err = normalize_angle(tyaw - self.robot_yaw)
                 self.goal_yaw_error_deg = float(abs(math.degrees(yaw_err)))
                 # Esnek ofset duruşta kapı/ziyaret düğümlerinde katı düz açı kilidini esnet (yük alma/bırakmada hassas hizalama korunur)
-                is_pick_or_drop = (
-                    self.phase == 'ADV_MOVING'
-                    and str((self.active_step or {}).get('action', 'visit')) in ('pickup', 'dropoff')
-                )
-                eff_yaw_tol = self.yaw_tol_rad if is_pick_or_drop else (
-                    math.radians(22.0) if (flex_active or flex_accept) else self.yaw_tol_rad
+                eff_yaw_tol = self.yaw_tol_rad if is_precision_dock else (
+                    math.radians(22.0) if (flex_active or flex_accept or overshoot_passed) else self.yaw_tol_rad
                 )
                 if abs(yaw_err) > eff_yaw_tol:
                     rot_lim = min(0.50, fork_ctx['max_w_eff'])
@@ -2035,9 +2093,12 @@ class HybridMissionNode(Node):
                 slow_scale = min(slow_scale, max(0.22, self.raw_speed_scale))
 
         # Esnek duruşta daha yumuşak açılı harekete izin ver; çatal arka çıkıntısını koru
-        turn_in_place_thresh = 0.55 if flex_active else (0.65 if dist_to_target < 0.15 else 0.25)
+        if self.stance_mode == 'SAFE_ANGLED_HOLD' and (not fork_ctx['rear_safe_for_turn']) and (not is_reverse_dock):
+            turn_in_place_thresh = 0.85 if slow_scale >= 0.40 else 0.45
+        else:
+            turn_in_place_thresh = 0.55 if flex_active else (0.65 if dist_to_target < 0.15 else 0.25)
         if abs(heading_err) > turn_in_place_thresh:
-            # Arka çatal boşluğu dar ve yüklü/çatal yukarıdaysa dönüş hızını yarıya düşür
+            # Arka çatal boşluğu dar ve yüklü/çatal yukarıdaysa dönüş hızını düşür
             turn_scale = 0.60 if (not fork_ctx['rear_safe_for_turn']) else 1.0
             target_v = 0.0
             target_w = max(-max_w_eff * turn_scale, min(max_w_eff * turn_scale, 2.0 * heading_err))
@@ -2057,6 +2118,8 @@ class HybridMissionNode(Node):
             ang = 2.2 * heading_err - cte_gain * cte + vision_corr
         else:
             speed = min(max_v_eff * slow_scale, max(0.08, 0.85 * dist_to_target))
+            if self.stance_mode == 'SAFE_ANGLED_HOLD' and (not fork_ctx['rear_safe_for_turn']):
+                speed = min(speed, 0.14)
             target_v = speed
             cte_gain = 0.45 if flex_active else 1.5
             ang = 2.0 * heading_err - cte_gain * cte
@@ -2229,6 +2292,14 @@ class HybridMissionNode(Node):
             'GO_TO_START', 'GO_TO_CHARGER',
         )
         corridor_blocked_now = self._evaluate_corridor_obstacle_state(moving_phases)
+
+        if self.phase in moving_phases:
+            is_rev_now = False
+            if self.active_route and self.route_index < len(self.active_route):
+                t_n = self.active_route[self.route_index]
+                p_n = self.active_route[self.route_index - 1] if self.route_index > 0 else self.current_node
+                is_rev_now = (p_n, t_n) in self.reverse_dock_segments
+            self._update_line_obstacle_lock_breakout(is_rev_now, self.get_fork_load_context())
 
         if corridor_blocked_now and self.phase in moving_phases and time.monotonic() > self.bypass_cooldown_until:
             self.plc_req_start_time = time.monotonic()
