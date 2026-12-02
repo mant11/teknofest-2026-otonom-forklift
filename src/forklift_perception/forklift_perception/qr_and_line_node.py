@@ -52,8 +52,8 @@ class QrAndLineNode(Node):
             'q2': (-5.20,  1.00, 1.570796),
             'q3': (-3.60,  1.00, 1.570796),
             'q4': (-2.00,  1.00, 1.570796),
-            'q5': (-0.85, -1.00, 0.000000),
-            'q6': ( 0.85, -1.00, 3.141593),
+            'q5': (-1.30, -1.00, 0.000000),
+            'q6': ( 1.30, -1.00, 3.141593),
             'q7': ( 3.70, -3.20, 0.000000),
             'q8': ( 3.70, -1.00, 0.000000),
             'q9': ( 3.70,  2.20, 0.000000),
@@ -143,8 +143,15 @@ class QrAndLineNode(Node):
             if contours:
                 largest = max(contours, key=cv2.contourArea)
                 [vx, vy, x0, y0] = cv2.fitLine(largest, cv2.DIST_L2, 0, 0.01, 0.01)
-                if abs(vy[0]) > 1e-3:
-                    heading_error_rad = float(math.atan2(-vx[0], -vy[0]))
+                vx_f = float(vx[0])
+                vy_f = float(vy[0])
+                # Doğrultu vektörünü görüntüde yukarı (-Y) yönüne sabitle; +/-pi sıçramasını önler
+                if vy_f > 0.0:
+                    vx_f = -vx_f
+                    vy_f = -vy_f
+                if abs(vy_f) > 1e-3:
+                    raw_heading = float(math.atan2(-vx_f, -vy_f))
+                    heading_error_rad = max(-0.5, min(0.5, raw_heading))
                 cv2.drawContours(debug_img, [largest], -1, (0, 255, 0), 2)
 
             line_msg.x = lateral_error_m
@@ -262,7 +269,8 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

@@ -39,13 +39,15 @@ class PlcServerSimNode(Node):
         self.assigned_pickup = ''
         self.assigned_dropoff = ''
         self.door_is_open = False
+        self.door_target_pos = 0.0
 
         self.pub_door = self.create_publisher(Float64, '/plc_door/cmd_pos', 10)
         self.pub_log = self.create_publisher(String, '/plc/log', 20)
         self.srv_plc = self.create_service(PlcCommand, '/plc/command', self.handle_plc_service)
 
-        # Kapıyı başlangıçta kapalı (0.0 m) konuma getir
+        # Kapıyı başlangıçta kapalı (0.0 m) konuma getir ve hedefi periyodik yayınla
         self.set_door_position(0.0)
+        self.door_timer = self.create_timer(0.5, self.publish_door_target_cb)
 
         # Saha Wi-Fi Ağı TCP Soket Sunucusu (Gerçek PLC / Harici İstemci Uyumluluğu)
         self.tcp_thread = threading.Thread(target=self.run_tcp_server, daemon=True)
@@ -55,6 +57,11 @@ class PlcServerSimNode(Node):
             f'Endüstriyel PLC Sistemi Hazır (ROS 2 Servis: /plc/command | TCP Port: {self.tcp_port}).'
         )
 
+    def publish_door_target_cb(self):
+        msg = Float64()
+        msg.data = float(self.door_target_pos)
+        self.pub_door.publish(msg)
+
     def publish_log(self, text: str):
         self.get_logger().info(f'[PLC] {text}')
         msg = String()
@@ -62,8 +69,9 @@ class PlcServerSimNode(Node):
         self.pub_log.publish(msg)
 
     def set_door_position(self, pos_m: float):
+        self.door_target_pos = float(pos_m)
         msg = Float64()
-        msg.data = float(pos_m)
+        msg.data = self.door_target_pos
         self.pub_door.publish(msg)
         self.door_is_open = (pos_m > 0.5)
 
@@ -183,13 +191,18 @@ class PlcServerSimNode(Node):
         return response
 
     def run_tcp_server(self):
+        srv = None
         try:
             srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            srv.settimeout(1.0)
             srv.bind((self.tcp_host, self.tcp_port))
             srv.listen(5)
             while rclpy.ok():
-                conn, _ = srv.accept()
+                try:
+                    conn, _ = srv.accept()
+                except socket.timeout:
+                    continue
                 with conn:
                     data = conn.recv(4096).decode('utf-8').strip()
                     if not data:
@@ -207,6 +220,12 @@ class PlcServerSimNode(Node):
                     conn.sendall((json.dumps(res) + '\n').encode('utf-8'))
         except Exception as exc:
             self.get_logger().warn(f'TCP PLC soket sunucusu uyarısı: {exc}')
+        finally:
+            if srv is not None:
+                try:
+                    srv.close()
+                except Exception:
+                    pass
 
 
 def main(args=None):
@@ -218,7 +237,8 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

@@ -17,7 +17,7 @@ obstacle_monitor_node:
     rear_half_angle_deg: 25.0
     min_valid_range_m: 0.35
     rear_mask_range_m: 1.15
-    scan_timeout_sec: 2.0
+    scan_timeout_sec: 3.0
 
 plc_server_sim_node:
   ros__parameters:

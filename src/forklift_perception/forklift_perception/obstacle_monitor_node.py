@@ -32,7 +32,7 @@ class ObstacleMonitorNode(Node):
         self.declare_parameter('rear_half_angle_deg', 25.0)
         self.declare_parameter('min_valid_range_m', 0.35)
         self.declare_parameter('rear_mask_range_m', 1.15)
-        self.declare_parameter('scan_timeout_sec', 2.0)
+        self.declare_parameter('scan_timeout_sec', 3.0)
 
         self.stop_distance_m = float(self.get_parameter('stop_distance_m').value)
         self.resume_distance_m = float(self.get_parameter('resume_distance_m').value)
@@ -45,7 +45,8 @@ class ObstacleMonitorNode(Node):
         self.obstacle_active = False
         self.current_vx = 0.0
         self.is_loaded = False
-        self.last_scan_time = time.time()
+        self.scan_received = False
+        self.last_scan_time = time.monotonic()
 
         self.sub_scan = self.create_subscription(LaserScan, '/scan', self.scan_cb, 10)
         self.sub_cmd = self.create_subscription(
@@ -70,16 +71,17 @@ class ObstacleMonitorNode(Node):
         self.is_loaded = bool(msg.is_loaded)
 
     def watchdog_cb(self):
-        if (time.time() - self.last_scan_time) > self.scan_timeout_sec:
+        if (time.monotonic() - self.last_scan_time) > self.scan_timeout_sec:
             if not self.obstacle_active:
                 self.get_logger().error('[SENSÖR ZAMAN AŞIMI] /scan verisi kesildi! Güvenli duruş aktif.')
                 self.obstacle_active = True
-                stop_msg = Bool()
-                stop_msg.data = True
-                self.pub_stop.publish(stop_msg)
+            stop_msg = Bool()
+            stop_msg.data = True
+            self.pub_stop.publish(stop_msg)
 
     def scan_cb(self, msg: LaserScan):
-        self.last_scan_time = time.time()
+        self.scan_received = True
+        self.last_scan_time = time.monotonic()
         min_active_dist = float('inf')
         checking_reverse = (self.current_vx < -0.02) and (not self.is_loaded)
 
@@ -133,7 +135,8 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

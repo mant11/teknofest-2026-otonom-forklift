@@ -69,4 +69,9 @@
     <parent link="platform_top_link"/>
     <child link="platform_leg_right"/>
   </joint>
+  <joint name="load_box_joint" type="fixed">
+    <parent link="platform_top_link"/>
+    <child link="load_box_link"/>
+    <origin xyz="0 0 0.55" rpy="0 0 0"/>
+  </joint>
 </robot>

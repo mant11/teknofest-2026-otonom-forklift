@@ -96,7 +96,7 @@ class HybridMissionNode(Node):
         # =====================================================================
         self.nodes = {
             'START':   (-5.20, -3.00,  1.570796),
-            'CHARGER': (-6.20, -3.00,  0.000000),
+            'CHARGER': (-6.05, -3.00,  1.570796),
             'q1':      (-5.20, -2.00,  1.570796),
             'D1':      (-5.20, -1.00,  0.000000),
             'D2':      (-3.60, -1.00,  0.000000),
@@ -107,8 +107,8 @@ class HybridMissionNode(Node):
             'A2':      (-3.60,  2.50, -1.570796),  # Palet A2 alma konumu (çatal merkezi y=3.25m)
             'q4':      (-2.00,  1.00, -1.570796),  # A3'ün 1.50m öncesi
             'A3':      (-2.00,  2.50, -1.570796),  # Palet A3 alma konumu (çatal merkezi y=3.25m)
-            'q5':      (-0.85, -1.00,  0.000000),  # Kontrollü kapı sol giriş QR noktası
-            'q6':      ( 0.85, -1.00,  0.000000),  # Kontrollü kapı sağ çıkış QR noktası
+            'q5':      (-1.30, -1.00,  0.000000),  # Kontrollü kapı sol giriş QR noktası
+            'q6':      ( 1.30, -1.00,  0.000000),  # Kontrollü kapı sağ çıkış QR noktası
             'D4':      ( 2.20, -1.00,  0.000000),
             'D5':      ( 2.20,  2.20,  0.000000),
             'q9':      ( 3.70,  2.20,  3.141593),  # B1'in 1.50m öncesi (çatal -X yönü B1'e bakar)
@@ -169,10 +169,16 @@ class HybridMissionNode(Node):
         self.active_route = []
         self.route_index = 0
         self.segment_start_xy = (self.spawn_x, self.spawn_y)
+        self.goal_yaw_override = None
 
         self.phase = 'IDLE'
         self.phase_timer = 0.0
-        self.mission_start_time = time.time()
+        self.door_open_confirmed = False
+        self.mission_start_time = time.monotonic()
+
+        self.odom_received = False
+        self.target_fork_height = 0.0
+        self.fork_pub_counter = 0
 
         self.robot_x = self.spawn_x
         self.robot_y = self.spawn_y
@@ -259,11 +265,12 @@ class HybridMissionNode(Node):
                 heapq.heappush(pq, (cost + step_cost, nxt, path + [nxt]))
         return []
 
-    def assign_route(self, start_node: str, goal_node: str):
+    def assign_route(self, start_node: str, goal_node: str, final_yaw=None):
         route = self.compute_optimal_route(start_node, goal_node)
         self.active_route = route
         self.route_index = 1 if len(route) > 1 else 0
         self.segment_start_xy = (self.robot_x, self.robot_y)
+        self.goal_yaw_override = final_yaw
         self.publish_ros_path(route)
         self.get_logger().info(f'[ROTA OPTİMİZASYONU] {start_node} -> {goal_node}: {" -> ".join(route)}')
 
@@ -290,6 +297,7 @@ class HybridMissionNode(Node):
     # ABONELİK GERİ ÇAĞIRMALARI (CALLBACKS)
     # =========================================================================
     def odom_cb(self, msg: Odometry):
+        self.odom_received = True
         ox = msg.pose.pose.position.x
         oy = msg.pose.pose.position.y
         q = msg.pose.pose.orientation
@@ -364,7 +372,8 @@ class HybridMissionNode(Node):
 
     def start_cmd_cb(self, msg: Bool):
         if msg.data and self.phase in ('IDLE', 'COMPLETED'):
-            self.mission_start_time = time.time()
+            self.mission_start_time = time.monotonic()
+            self.plc_req_start_time = time.monotonic()
             self.load_delivered_flag = False
             self.phase = 'REQUEST_PLC_TASK'
             self.state_id = RobotStatus.STATE_WAITING_PLC_COMMAND
@@ -413,13 +422,14 @@ class HybridMissionNode(Node):
         self.pub_cmd_vel.publish(Twist())
 
     def command_fork_height(self, height_m: float):
+        self.target_fork_height = float(height_m)
         msg = Float64MultiArray()
-        msg.data = [float(height_m)]
+        msg.data = [self.target_fork_height]
         self.pub_fork.publish(msg)
 
     def send_plc_request(self, event_type: str, payload: str = '') -> bool:
         if not self.cli_plc.service_is_ready():
-            if (time.time() - self.plc_req_start_time) > self.plc_timeout_sec:
+            if (time.monotonic() - self.plc_req_start_time) > self.plc_timeout_sec:
                 self.state_id = RobotStatus.STATE_FAULT
                 self.last_plc_rx = 'HATA: PLC Servisine Bağlanılamadı (Timeout)!'
             return False
@@ -429,7 +439,7 @@ class HybridMissionNode(Node):
         req.current_node = self.current_node
         req.payload = payload
         self.last_plc_tx = f'{event_type} (Düğüm: {self.current_node})'
-        self.plc_req_start_time = time.time()
+        self.plc_req_start_time = time.monotonic()
         self.pending_plc_future = self.cli_plc.call_async(req)
         return True
 
@@ -442,7 +452,10 @@ class HybridMissionNode(Node):
             return True
 
         target_name = self.active_route[self.route_index]
-        tx, ty, tyaw = self.nodes[target_name]
+        tx, ty, node_yaw = self.nodes[target_name]
+        tyaw = self.goal_yaw_override if (
+            self.route_index == len(self.active_route) - 1 and self.goal_yaw_override is not None
+        ) else node_yaw
         sx, sy = self.segment_start_xy
 
         dx = tx - self.robot_x
@@ -455,8 +468,12 @@ class HybridMissionNode(Node):
         seg_len = math.hypot(seg_dx, seg_dy)
         if seg_len > 1e-3:
             cte = ((self.robot_x - sx) * (-seg_dy) + (self.robot_y - sy) * seg_dx) / seg_len
+            along_rem = (dx * seg_dx + dy * seg_dy) / seg_len
+            seg_angle = math.atan2(seg_dy, seg_dx)
         else:
             cte = 0.0
+            along_rem = dist_to_target
+            seg_angle = math.atan2(dy, dx) if dist_to_target > 1e-4 else self.robot_yaw
         self.cross_track_error_m = float(abs(cte))
 
         prev_name = self.active_route[self.route_index - 1] if self.route_index > 0 else self.current_node
@@ -464,7 +481,10 @@ class HybridMissionNode(Node):
 
         cmd = Twist()
 
-        if dist_to_target <= self.pos_tol:
+        reached_xy = (dist_to_target <= self.pos_tol) or (
+            dist_to_target <= 0.06 and along_rem <= 0.01
+        )
+        if reached_xy:
             if self.route_index == len(self.active_route) - 1:
                 yaw_err = normalize_angle(tyaw - self.robot_yaw)
                 self.goal_yaw_error_deg = float(abs(math.degrees(yaw_err)))
@@ -481,12 +501,18 @@ class HybridMissionNode(Node):
                 return True
             return False
 
-        path_angle = math.atan2(dy, dx)
+        # Hedefe 20 cm kala atan2 salınımını önlemek için segment doğrultusuyla yumuşak geçiş
+        if dist_to_target < 0.20 and seg_len > 1e-3:
+            path_angle = seg_angle
+        else:
+            path_angle = math.atan2(dy, dx)
+
         desired_yaw = normalize_angle(path_angle + math.pi) if is_reverse_dock else path_angle
         heading_err = normalize_angle(desired_yaw - self.robot_yaw)
         self.goal_yaw_error_deg = float(abs(math.degrees(heading_err)))
 
-        if abs(heading_err) > 0.22:
+        turn_in_place_thresh = 0.65 if dist_to_target < 0.15 else 0.28
+        if abs(heading_err) > turn_in_place_thresh:
             cmd.linear.x = 0.0
             cmd.angular.z = max(-self.max_w, min(self.max_w, 2.0 * heading_err))
             self.pub_cmd_vel.publish(cmd)
@@ -496,7 +522,8 @@ class HybridMissionNode(Node):
             speed = min(self.dock_v, max(0.06, 0.65 * dist_to_target))
             cmd.linear.x = -speed
             vision_corr = (0.8 * self.line_lat_err + 0.4 * self.line_yaw_err) if self.line_valid else 0.0
-            ang = 2.2 * heading_err + 1.4 * cte + vision_corr
+            # Geri (-X) sürüşte de sol/sağ sapma için -cte işareti arka ucun şeride dönmesini sağlar
+            ang = 2.2 * heading_err - 1.4 * cte + vision_corr
         else:
             speed = min(self.max_v, max(0.08, 0.85 * dist_to_target))
             cmd.linear.x = speed
@@ -527,6 +554,12 @@ class HybridMissionNode(Node):
         if self.phase not in ('IDLE', 'CHARGING', 'COMPLETED'):
             self.battery_pct = max(5.0, self.battery_pct - self.battery_drain * self.control_dt)
 
+        # Çatal konum komutunu periyodik tazele (kontrolcü gecikmeli açılsa bile hedefi korur)
+        self.fork_pub_counter += 1
+        if self.fork_pub_counter >= 10:
+            self.fork_pub_counter = 0
+            self.command_fork_height(self.target_fork_height)
+
         # Madde 6.2.4: Batarya %20 altına düştüğünde yüksüz ve Sol Bölgedeyse doğrudan şarja git!
         # (Sağ bölgedeyse veya yüklüyse önce yükü bırakıp q6->q5 PLC kapısından geçtikten sonra şarja gider!)
         if (self.battery_pct < self.low_batt_thresh and
@@ -547,11 +580,11 @@ class HybridMissionNode(Node):
         if self.phase == 'IDLE':
             self.state_id = RobotStatus.STATE_IDLE
             self.command_fork_height(0.0)
-            if self.auto_start:
+            if self.auto_start and self.odom_received:
                 self.start_delay_counter += 1
                 if self.start_delay_counter >= 40:
-                    self.mission_start_time = time.time()
-                    self.plc_req_start_time = time.time()
+                    self.mission_start_time = time.monotonic()
+                    self.plc_req_start_time = time.monotonic()
                     self.load_delivered_flag = False
                     self.phase = 'REQUEST_PLC_TASK'
                     self.state_id = RobotStatus.STATE_WAITING_PLC_COMMAND
@@ -573,6 +606,10 @@ class HybridMissionNode(Node):
                     self.phase = 'GO_TO_PICKUP'
                 else:
                     self.state_id = RobotStatus.STATE_FAULT
+            elif (time.monotonic() - self.plc_req_start_time) > self.plc_timeout_sec:
+                self.pending_plc_future = None
+                self.state_id = RobotStatus.STATE_FAULT
+                self.last_plc_rx = 'HATA: PLC Görev Yanıtı Zaman Aşımı!'
 
         elif self.phase == 'GO_TO_PICKUP':
             self.state_id = RobotStatus.STATE_MOVING_UNLOADED
@@ -588,10 +625,11 @@ class HybridMissionNode(Node):
         elif self.phase == 'PICKING_UP':
             self.state_id = RobotStatus.STATE_TASK_PROCESSING
             self.stop_robot()
+            self.command_fork_height(0.15)
             self.phase_timer += self.control_dt
             if self.phase_timer >= 2.0:
                 self.is_loaded = True
-                self.assign_route(self.current_node, 'q5')
+                self.assign_route(self.current_node, 'q5', final_yaw=0.0)
                 self.phase = 'GO_TO_DOOR_OUT'
                 self.state_id = RobotStatus.STATE_MOVING_LOADED
 
@@ -599,7 +637,8 @@ class HybridMissionNode(Node):
             self.state_id = RobotStatus.STATE_MOVING_LOADED
             if self.execute_route_step():
                 self.stop_robot()
-                self.plc_req_start_time = time.time()
+                self.plc_req_start_time = time.monotonic()
+                self.door_open_confirmed = False
                 self.phase = 'WAIT_DOOR_OUT'
                 self.phase_timer = 0.0
                 self.state_id = RobotStatus.STATE_WAITING_PLC_COMMAND
@@ -607,18 +646,27 @@ class HybridMissionNode(Node):
         elif self.phase == 'WAIT_DOOR_OUT':
             self.state_id = RobotStatus.STATE_WAITING_PLC_COMMAND
             self.stop_robot()
-            if self.pending_plc_future is None:
-                self.send_plc_request('AT_DOOR_Q5')
-            elif self.pending_plc_future.done():
-                res = self.pending_plc_future.result()
-                if res and res.door_open:
-                    self.last_plc_rx = res.message
-                    self.phase_timer += self.control_dt
-                    if self.phase_timer >= 1.8:
-                        self.pending_plc_future = None
-                        self.assign_route('q5', 'q6')
-                        self.phase = 'PASS_DOOR_OUT'
-                        self.state_id = RobotStatus.STATE_MOVING_LOADED
+            if not self.door_open_confirmed:
+                if self.pending_plc_future is None:
+                    self.send_plc_request('AT_DOOR_Q5')
+                elif self.pending_plc_future.done():
+                    res = self.pending_plc_future.result()
+                    self.pending_plc_future = None
+                    if res and res.door_open:
+                        self.last_plc_rx = res.message
+                        self.door_open_confirmed = True
+                        self.phase_timer = 0.0
+                elif (time.monotonic() - self.plc_req_start_time) > self.plc_timeout_sec:
+                    self.pending_plc_future = None
+                    self.state_id = RobotStatus.STATE_FAULT
+                    self.last_plc_rx = 'HATA: PLC Kapı (q5) Zaman Aşımı!'
+            else:
+                self.phase_timer += self.control_dt
+                if self.phase_timer >= 2.0:
+                    self.door_open_confirmed = False
+                    self.assign_route('q5', 'q6', final_yaw=0.0)
+                    self.phase = 'PASS_DOOR_OUT'
+                    self.state_id = RobotStatus.STATE_MOVING_LOADED
 
         elif self.phase == 'PASS_DOOR_OUT':
             self.state_id = RobotStatus.STATE_MOVING_LOADED
@@ -643,13 +691,14 @@ class HybridMissionNode(Node):
         elif self.phase == 'DROPPING_OFF':
             self.state_id = RobotStatus.STATE_TASK_PROCESSING
             self.stop_robot()
+            self.command_fork_height(0.0)
             self.phase_timer += self.control_dt
             if self.phase_timer >= 2.0:
                 self.is_loaded = False
                 self.load_delivered_flag = True
                 self.send_plc_request('LOAD_DELIVERED')
                 self.pending_plc_future = None
-                self.assign_route(self.current_node, 'q6')
+                self.assign_route(self.current_node, 'q6', final_yaw=math.pi)
                 self.phase = 'GO_TO_DOOR_RET'
                 self.state_id = RobotStatus.STATE_RETURNING_HOME
 
@@ -657,7 +706,8 @@ class HybridMissionNode(Node):
             self.state_id = RobotStatus.STATE_RETURNING_HOME
             if self.execute_route_step():
                 self.stop_robot()
-                self.plc_req_start_time = time.time()
+                self.plc_req_start_time = time.monotonic()
+                self.door_open_confirmed = False
                 self.phase = 'WAIT_DOOR_RET'
                 self.phase_timer = 0.0
                 self.state_id = RobotStatus.STATE_WAITING_PLC_COMMAND
@@ -665,18 +715,27 @@ class HybridMissionNode(Node):
         elif self.phase == 'WAIT_DOOR_RET':
             self.state_id = RobotStatus.STATE_WAITING_PLC_COMMAND
             self.stop_robot()
-            if self.pending_plc_future is None:
-                self.send_plc_request('AT_DOOR_Q6')
-            elif self.pending_plc_future.done():
-                res = self.pending_plc_future.result()
-                if res and res.door_open:
-                    self.last_plc_rx = res.message
-                    self.phase_timer += self.control_dt
-                    if self.phase_timer >= 1.8:
-                        self.pending_plc_future = None
-                        self.assign_route('q6', 'q5')
-                        self.phase = 'PASS_DOOR_RET'
-                        self.state_id = RobotStatus.STATE_RETURNING_HOME
+            if not self.door_open_confirmed:
+                if self.pending_plc_future is None:
+                    self.send_plc_request('AT_DOOR_Q6')
+                elif self.pending_plc_future.done():
+                    res = self.pending_plc_future.result()
+                    self.pending_plc_future = None
+                    if res and res.door_open:
+                        self.last_plc_rx = res.message
+                        self.door_open_confirmed = True
+                        self.phase_timer = 0.0
+                elif (time.monotonic() - self.plc_req_start_time) > self.plc_timeout_sec:
+                    self.pending_plc_future = None
+                    self.state_id = RobotStatus.STATE_FAULT
+                    self.last_plc_rx = 'HATA: PLC Kapı (q6) Zaman Aşımı!'
+            else:
+                self.phase_timer += self.control_dt
+                if self.phase_timer >= 2.0:
+                    self.door_open_confirmed = False
+                    self.assign_route('q6', 'q5', final_yaw=math.pi)
+                    self.phase = 'PASS_DOOR_RET'
+                    self.state_id = RobotStatus.STATE_RETURNING_HOME
 
         elif self.phase == 'PASS_DOOR_RET':
             self.state_id = RobotStatus.STATE_RETURNING_HOME
@@ -763,7 +822,7 @@ class HybridMissionNode(Node):
         msg.plc_connected = self.plc_connected
         msg.last_plc_tx = self.last_plc_tx
         msg.last_plc_rx = self.last_plc_rx
-        msg.elapsed_time_sec = float(time.time() - self.mission_start_time)
+        msg.elapsed_time_sec = float(time.monotonic() - self.mission_start_time)
         self.pub_status.publish(msg)
 
 
@@ -776,7 +835,8 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

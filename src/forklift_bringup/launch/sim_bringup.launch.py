@@ -8,7 +8,7 @@ import os
 import xacro
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import IncludeLaunchDescription, RegisterEventHandler
+from launch.actions import IncludeLaunchDescription, RegisterEventHandler, TimerAction
 from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_ros.actions import Node
@@ -70,39 +70,62 @@ def generate_launch_description():
         }],
     )
 
-    # 5) ros2_control Controller Spawner'ları
+    # 5) ros2_control Controller Spawner'ları (sıralı ve yeterli timeout ile)
     spawner_jsb = Node(
         package='controller_manager',
         executable='spawner',
-        arguments=['joint_state_broadcaster', '--controller-manager', '/controller_manager'],
+        arguments=[
+            'joint_state_broadcaster',
+            '--controller-manager', '/controller_manager',
+            '--controller-manager-timeout', '60',
+        ],
         output='screen',
     )
 
     spawner_diff = Node(
         package='controller_manager',
         executable='spawner',
-        arguments=['diff_drive_controller', '--controller-manager', '/controller_manager'],
+        arguments=[
+            'diff_drive_controller',
+            '--controller-manager', '/controller_manager',
+            '--controller-manager-timeout', '60',
+        ],
         output='screen',
     )
 
     spawner_fork = Node(
         package='controller_manager',
         executable='spawner',
-        arguments=['fork_lift_controller', '--controller-manager', '/controller_manager'],
+        arguments=[
+            'fork_lift_controller',
+            '--controller-manager', '/controller_manager',
+            '--controller-manager-timeout', '60',
+        ],
         output='screen',
     )
 
-    delay_controllers = RegisterEventHandler(
+    # Gazebo dünyası yüklendikten sonra robotu spawn et
+    delayed_spawn = TimerAction(period=3.0, actions=[node_spawn])
+
+    delay_jsb = RegisterEventHandler(
         event_handler=OnProcessExit(
             target_action=node_spawn,
-            on_exit=[spawner_jsb, spawner_diff, spawner_fork],
+            on_exit=[spawner_jsb],
+        )
+    )
+
+    delay_motion_controllers = RegisterEventHandler(
+        event_handler=OnProcessExit(
+            target_action=spawner_jsb,
+            on_exit=[spawner_diff, spawner_fork],
         )
     )
 
     return LaunchDescription([
         gz_sim,
         node_rsp,
-        node_spawn,
+        delayed_spawn,
         node_bridge,
-        delay_controllers,
+        delay_jsb,
+        delay_motion_controllers,
     ])

@@ -282,10 +282,11 @@
     <xacro:cylinder_inertia m="0.3" r="0.045" h="0.05"/>
   </link>
 
+  <!-- LiDAR mast üst kotunu (0.53 m) aşacak şekilde z_world=0.545 m'de (toplam yükseklik 0.57 m <= 0.60 m) -->
   <joint name="lidar_joint" type="fixed">
     <parent link="base_link"/>
     <child link="lidar_link"/>
-    <origin xyz="0.20 0 ${chassis_height - wheel_radius + ground_clearance + 0.025}" rpy="0 0 0"/>
+    <origin xyz="0.20 0 ${chassis_height - wheel_radius + ground_clearance + 0.075}" rpy="0 0 0"/>
   </joint>
 
   <!-- Alt/Zemin Görüş Kamerası: Şasi alt tabanında (x=-0.25 m, yerden 6 cm yukarıda)

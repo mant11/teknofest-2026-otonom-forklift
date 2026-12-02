@@ -85,9 +85,15 @@
         </visual>
 
         <!-- Orta Bölme Duvarı ve Kapı Koridoru (Kapı Açıklığı: Y = -1.8 .. -0.2) -->
-        <collision name="mid_wall_upper_col">
-          <pose>0 2.15 0.6 0 0 0</pose>
-          <geometry><box><size>0.3 4.7 1.2</size></box></geometry>
+        <!-- Üst bölme duvarı iki ince kanatla iç cep (x in [-0.09, +0.09]) oluşturur;
+             böylece 0.10 m kalınlığındaki PLC kapısı çarpışmadan duvar içine sürülür. -->
+        <collision name="mid_wall_upper_left_col">
+          <pose>-0.12 2.15 0.6 0 0 0</pose>
+          <geometry><box><size>0.06 4.7 1.2</size></box></geometry>
+        </collision>
+        <collision name="mid_wall_upper_right_col">
+          <pose>0.12 2.15 0.6 0 0 0</pose>
+          <geometry><box><size>0.06 4.7 1.2</size></box></geometry>
         </collision>
         <visual name="mid_wall_upper_vis">
           <pose>0 2.15 0.6 0 0 0</pose>
@@ -112,9 +118,9 @@
           <material><ambient>0.9 0.55 0.1 1</ambient><diffuse>0.9 0.55 0.1 1</diffuse></material>
         </visual>
 
-        <!-- Otomatik Şarj İstasyonu Alanı (-6.2, -3.0) -->
+        <!-- Otomatik Şarj İstasyonu Alanı (-6.05, -3.0) -->
         <visual name="charger_zone_vis">
-          <pose>-6.2 -3.0 0.003 0 0 0</pose>
+          <pose>-6.05 -3.0 0.003 0 0 0</pose>
           <geometry><box><size>0.6 0.8 0.003</size></box></geometry>
           <material><ambient>0.1 0.8 0.2 1</ambient><diffuse>0.1 0.8 0.2 1</diffuse></material>
         </visual>
@@ -181,8 +187,8 @@
         <visual name="qr_q2"><pose>-5.2 1.0 0.004 0 0 0</pose><geometry><box><size>0.18 0.18 0.002</size></box></geometry><material><ambient>0.05 0.05 0.05 1</ambient><diffuse>0.05 0.05 0.05 1</diffuse></material></visual>
         <visual name="qr_q3"><pose>-3.6 1.0 0.004 0 0 0</pose><geometry><box><size>0.18 0.18 0.002</size></box></geometry><material><ambient>0.05 0.05 0.05 1</ambient><diffuse>0.05 0.05 0.05 1</diffuse></material></visual>
         <visual name="qr_q4"><pose>-2.0 1.0 0.004 0 0 0</pose><geometry><box><size>0.18 0.18 0.002</size></box></geometry><material><ambient>0.05 0.05 0.05 1</ambient><diffuse>0.05 0.05 0.05 1</diffuse></material></visual>
-        <visual name="qr_q5"><pose>-0.85 -1.0 0.004 0 0 0</pose><geometry><box><size>0.18 0.18 0.002</size></box></geometry><material><ambient>0.05 0.05 0.05 1</ambient><diffuse>0.05 0.05 0.05 1</diffuse></material></visual>
-        <visual name="qr_q6"><pose>0.85 -1.0 0.004 0 0 0</pose><geometry><box><size>0.18 0.18 0.002</size></box></geometry><material><ambient>0.05 0.05 0.05 1</ambient><diffuse>0.05 0.05 0.05 1</diffuse></material></visual>
+        <visual name="qr_q5"><pose>-1.30 -1.0 0.004 0 0 0</pose><geometry><box><size>0.18 0.18 0.002</size></box></geometry><material><ambient>0.05 0.05 0.05 1</ambient><diffuse>0.05 0.05 0.05 1</diffuse></material></visual>
+        <visual name="qr_q6"><pose>1.30 -1.0 0.004 0 0 0</pose><geometry><box><size>0.18 0.18 0.002</size></box></geometry><material><ambient>0.05 0.05 0.05 1</ambient><diffuse>0.05 0.05 0.05 1</diffuse></material></visual>
         <visual name="qr_q7"><pose>3.7 -3.2 0.004 0 0 0</pose><geometry><box><size>0.18 0.18 0.002</size></box></geometry><material><ambient>0.05 0.05 0.05 1</ambient><diffuse>0.05 0.05 0.05 1</diffuse></material></visual>
         <visual name="qr_q8"><pose>3.7 -1.0 0.004 0 0 0</pose><geometry><box><size>0.18 0.18 0.002</size></box></geometry><material><ambient>0.05 0.05 0.05 1</ambient><diffuse>0.05 0.05 0.05 1</diffuse></material></visual>
         <visual name="qr_q9"><pose>3.7 2.2 0.004 0 0 0</pose><geometry><box><size>0.18 0.18 0.002</size></box></geometry><material><ambient>0.05 0.05 0.05 1</ambient><diffuse>0.05 0.05 0.05 1</diffuse></material></visual>
@@ -206,16 +212,16 @@
       </joint>
 
       <link name="door_panel_link">
-        <pose>0 0 0.55 0 0 0</pose>
+        <pose>0 0 0.56 0 0 0</pose>
         <inertial>
           <mass>10.0</mass>
           <inertia><ixx>2.0</ixx><iyy>2.0</iyy><izz>2.0</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia>
         </inertial>
         <collision name="door_col">
-          <geometry><box><size>0.12 1.60 1.10</size></box></geometry>
+          <geometry><box><size>0.10 1.56 1.08</size></box></geometry>
         </collision>
         <visual name="door_vis">
-          <geometry><box><size>0.12 1.60 1.10</size></box></geometry>
+          <geometry><box><size>0.10 1.56 1.08</size></box></geometry>
           <material>
             <ambient>0.85 0.15 0.15 1</ambient>
             <diffuse>0.85 0.15 0.15 1</diffuse>
@@ -231,8 +237,8 @@
           <limit>
             <lower>0.0</lower>
             <upper>1.65</upper>
-            <effort>500.0</effort>
-            <velocity>1.2</velocity>
+            <effort>800.0</effort>
+            <velocity>1.5</velocity>
           </limit>
           <dynamics><damping>25.0</damping></dynamics>
         </axis>
@@ -242,9 +248,9 @@
               name="ignition::gazebo::systems::JointPositionController">
         <joint_name>door_slide_joint</joint_name>
         <topic>/plc_door/cmd_pos</topic>
-        <p_gain>250.0</p_gain>
-        <i_gain>5.0</i_gain>
-        <d_gain>40.0</d_gain>
+        <p_gain>450.0</p_gain>
+        <i_gain>10.0</i_gain>
+        <d_gain>60.0</d_gain>
         <initial_position>0.0</initial_position>
       </plugin>
     </model>
@@ -252,10 +258,11 @@
     <!-- =================================================================== -->
     <!-- ŞEKİL-2 ÖLÇÜLERİNDE PALET VE YÜK MODELLERİ (A1, A2, A3 Noktalarında)-->
     <!-- Robot A1/A2/A3'te y_base = 2.50 m'de durduğunda (q2..q4'ten 1.50 m  -->
-    <!-- ileride), çatal merkezi y_fork = 2.50 + 0.75 = 3.25 m'ye tam oturur.-->
+    <!-- ileride), çatal sırtlığı y=2.965 m'de biter; palet y=3.28 m'de      -->
+    <!-- ([2.98, 3.58]) durduğundan çatal sırtlığına çarpmadan tam oturur.   -->
     <!-- =================================================================== -->
     <model name="pallet_A1">
-      <pose>-5.2 3.25 0.0 0 0 -1.570796</pose>
+      <pose>-5.2 3.28 0.0 0 0 -1.570796</pose>
       <link name="pallet_link">
         <inertial>
           <pose>0 0 0.22 0 0 0</pose>
@@ -276,7 +283,7 @@
     </model>
 
     <model name="pallet_A2">
-      <pose>-3.6 3.25 0.0 0 0 -1.570796</pose>
+      <pose>-3.6 3.28 0.0 0 0 -1.570796</pose>
       <link name="pallet_link">
         <inertial>
           <pose>0 0 0.22 0 0 0</pose>
@@ -297,7 +304,7 @@
     </model>
 
     <model name="pallet_A3">
-      <pose>-2.0 3.25 0.0 0 0 -1.570796</pose>
+      <pose>-2.0 3.28 0.0 0 0 -1.570796</pose>
       <link name="pallet_link">
         <inertial>
           <pose>0 0 0.22 0 0 0</pose>
