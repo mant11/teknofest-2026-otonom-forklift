@@ -175,6 +175,12 @@ class PlcServerSimNode(Node):
                 pair = (self.assigned_pickup, self.assigned_dropoff)
                 if pair not in self.completed_tasks:
                     self.completed_tasks.append(pair)
+            elif payload and '->' in payload:
+                parts = [s.strip() for s in payload.split('->', 1)]
+                if len(parts) == 2 and parts[0] and parts[1]:
+                    pair = (parts[0], parts[1])
+                    if pair not in self.completed_tasks:
+                        self.completed_tasks.append(pair)
             info = (
                 f'Robot ({robot_id}) yükü teslim noktasına ({current_node}) bıraktı '
                 f'({len(self.completed_tasks)}/3 tamamlandı). Başlangıç/bekleme alanına dönüş onaylandı.'

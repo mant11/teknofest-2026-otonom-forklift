@@ -1673,6 +1673,7 @@ class HybridMissionNode(Node):
         self.bypass_seg_start = (self.robot_x, self.robot_y)
         self._publish_bypass_ros_path(self.bypass_waypoints)
         self.publish_warning_sound(False)
+        self.obstacle_detected = False
         self.obstacle_wait_sec = 0.0
         self.last_beep_wait_sec = -10.0
         self.snapshot_sent_for_stop = False
@@ -1706,13 +1707,16 @@ class HybridMissionNode(Node):
         desired_yaw = math.atan2(dy, dx)
         heading_err = normalize_angle(desired_yaw - self.robot_yaw)
         max_w_eff = 0.50 if self.is_loaded else 0.70
+        hard_d = float((self.latest_obstacle_info or {}).get('hard_stop_dist', self.min_obstacle_dist))
+        bypass_blocked = bool((self.raw_obstacle_stop and self.min_obstacle_dist < 0.38) or (hard_d <= self.hard_stop_thresh))
         if abs(heading_err) > 0.25:
+            self.obstacle_detected = bool(hard_d <= self.hard_stop_thresh)
             target_v = 0.0
             target_w = max(-max_w_eff, min(max_w_eff, 1.8 * heading_err))
         else:
             # 0.18 m ön LiDAR emniyet sınırı ve bypass sırasında yeni engele karşı koruma
-            hard_d = float((self.latest_obstacle_info or {}).get('hard_stop_dist', self.min_obstacle_dist))
-            if (self.raw_obstacle_stop and self.min_obstacle_dist < 0.38) or hard_d <= self.hard_stop_thresh:
+            self.obstacle_detected = bypass_blocked
+            if bypass_blocked:
                 self.stop_robot()
                 return False
             base_spd = 0.22 if self.is_loaded else 0.30
@@ -2198,7 +2202,10 @@ class HybridMissionNode(Node):
                 self.completed_missions += 1
                 self.expected_dropoff_station = ''
                 self.carried_rfid_tag = ''
-                self.send_plc_request('LOAD_DELIVERED')
+                self.send_plc_request(
+                    'LOAD_DELIVERED',
+                    payload=f'{self.pickup_target}->{self.dropoff_target or self.current_node}',
+                )
                 self.pending_plc_future = None
                 self.get_logger().info(
                     f'Yük indirildi (çatal: {self.fork_pos*100:.1f} cm, tamamlanan teslimat: {self.completed_missions}).'
