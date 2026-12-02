@@ -27,6 +27,7 @@ from ament_index_python.packages import get_package_share_directory
 from cv_bridge import CvBridge
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Bool, Float32, Float64MultiArray, String
 from geometry_msgs.msg import Twist, Vector3, Pose, PoseStamped, TransformStamped
 from nav_msgs.msg import Odometry, Path
@@ -44,6 +45,328 @@ def euler_from_quaternion(qx: float, qy: float, qz: float, qw: float) -> float:
     siny_cosp = 2.0 * (qw * qz + qx * qy)
     cosy_cosp = 1.0 - 2.0 * (qy * qy + qz * qz)
     return math.atan2(siny_cosp, cosy_cosp)
+
+
+def compute_graduated_speed_scale(dist_m: float, stop_dist_m: float = 0.55, early_dist_m: float = 2.60) -> float:
+    """Engel mesafesine göre erken algılama penceresinden duruş mesafesine 3 kademeli hız katsayısı."""
+    if not math.isfinite(dist_m) or dist_m >= early_dist_m:
+        return 1.0
+    if dist_m <= stop_dist_m:
+        return 0.0
+
+    span = max(0.20, early_dist_m - stop_dist_m)
+    mid_far = stop_dist_m + 0.62 * span
+    mid_near = stop_dist_m + 0.28 * span
+
+    if dist_m >= mid_far:
+        ratio = (dist_m - mid_far) / max(1e-3, early_dist_m - mid_far)
+        return 0.72 + 0.28 * ratio
+    if dist_m >= mid_near:
+        ratio = (dist_m - mid_near) / max(1e-3, mid_far - mid_near)
+        return 0.42 + 0.30 * ratio
+    ratio = (dist_m - stop_dist_m) / max(1e-3, mid_near - stop_dist_m)
+    return 0.18 + 0.24 * ratio
+
+
+def should_bypass_obstacle(path_blocked: bool, obstacle_behind_goal: bool = False) -> bool:
+    """Engel rota/hedef koridorunu gerçekte kesmiyorsa veya hedefin arkasındaysa bypass açmaz."""
+    if obstacle_behind_goal:
+        return False
+    return bool(path_blocked)
+
+
+def should_record_task_video(phase: str, is_docking_approach: bool = False) -> bool:
+    """Yalnızca kutuya/istasyona yanaşma, yük alma ve yük bırakma aşamalarında kayıt açık."""
+    p = str(phase or '').strip()
+    pl = p.lower()
+    if p in ('ADV_PICKING_UP', 'PICKING_UP', 'ADV_DROPPING_OFF', 'DROPPING_OFF'):
+        return True
+    if is_docking_approach and p in ('ADV_MOVING', 'GO_TO_PICKUP', 'GO_TO_DROPOFF'):
+        return True
+    return pl in {'approach', 'approach_pick', 'pick', 'approach_drop', 'drop'}
+
+
+def evaluate_route_obstacle_corridor(
+    robot_x: float,
+    robot_y: float,
+    robot_yaw: float,
+    front_points_lidar,
+    route_xy_remaining,
+    corridor_half_width: float = 0.48,
+    stop_dist: float = 0.55,
+    early_dist: float = 2.60,
+    hard_stop_dist: float = 15.0,
+    hard_stop_thresh: float = 0.28,
+) -> dict:
+    """
+    Ön LiDAR noktalarını harita koordinatına çevirip kalan rota koridoru ile kesiştirir.
+    - Engel koridor dışındaysa veya hedefin/dönüş düğümünün arkasındaysa bypass açılmaz.
+    - Ön tampon emniyet sınırı (hard_stop_thresh / 0.18 m LiDAR) her koşulda korunur.
+    """
+    c = math.cos(robot_yaw)
+    s = math.sin(robot_yaw)
+    hard_stop = math.isfinite(hard_stop_dist) and (hard_stop_dist <= hard_stop_thresh)
+
+    # Kalan rota segmentlerini oluştur
+    pts = [(float(robot_x), float(robot_y))]
+    for wx, wy in (route_xy_remaining or []):
+        if math.hypot(wx - pts[-1][0], wy - pts[-1][1]) > 0.03:
+            pts.append((float(wx), float(wy)))
+    if len(pts) < 2:
+        pts.append((robot_x + early_dist * c, robot_y + early_dist * s))
+
+    segments = []
+    cum = 0.0
+    max_lookahead = early_dist + 0.65
+    for idx in range(len(pts) - 1):
+        ax, ay = pts[idx]
+        bx, by = pts[idx + 1]
+        seg_len = math.hypot(bx - ax, by - ay)
+        if seg_len < 1e-3:
+            continue
+        segments.append((ax, ay, bx, by, seg_len, (bx - ax) / seg_len, (by - ay) / seg_len, cum, idx == len(pts) - 2))
+        cum += seg_len
+        if cum >= max_lookahead:
+            break
+
+    if not segments:
+        return {
+            'path_blocked': False,
+            'obstacle_behind_goal': False,
+            'hard_stop': hard_stop,
+            'min_route_obs_dist': hard_stop_dist if hard_stop else 15.0,
+            'blocking_point': None,
+            'speed_scale': 0.0 if hard_stop else 1.0,
+        }
+
+    path_blocked = False
+    saw_behind_goal = False
+    min_route_obs_dist = float('inf')
+    blocking_point = None
+    closest_corridor_pt = None
+
+    for pt in (front_points_lidar or []):
+        try:
+            lx = float(pt[0])
+            ly = float(pt[1])
+        except Exception:
+            continue
+        # LiDAR base_link +0.20 m öndedir
+        wx = robot_x + (0.20 + lx) * c - ly * s
+        wy = robot_y + (0.20 + lx) * s + ly * c
+
+        hit_any_segment = False
+        for (ax, ay, _bx, _by, seg_len, ux, uy, cum_len, is_last_seg) in segments:
+            dx = wx - ax
+            dy = wy - ay
+            s_proj = dx * ux + dy * uy
+            lat = abs(-dx * uy + dy * ux)
+            if lat > corridor_half_width:
+                continue
+            s_max = seg_len + (0.05 if is_last_seg else 0.18)
+            if 0.0 <= s_proj <= s_max:
+                hit_any_segment = True
+                route_dist = max(0.0, cum_len + s_proj - 0.20)
+                if route_dist < min_route_obs_dist:
+                    min_route_obs_dist = route_dist
+                    closest_corridor_pt = (wx, wy)
+                if route_dist <= stop_dist:
+                    path_blocked = True
+                    if blocking_point is None or route_dist <= min_route_obs_dist + 1e-6:
+                        blocking_point = (wx, wy)
+
+        if not hit_any_segment:
+            # İlk segmentin uzantısında (hedefin/dönüşün arkasında) mı kontrol et
+            ax, ay, _bx, _by, seg_len, ux, uy, _cum_len, _is_last = segments[0]
+            dx = wx - ax
+            dy = wy - ay
+            s_proj = dx * ux + dy * uy
+            lat = abs(-dx * uy + dy * ux)
+            if lat <= corridor_half_width and s_proj > (seg_len + 0.05) and s_proj <= (early_dist + 0.65):
+                saw_behind_goal = True
+
+    if hard_stop:
+        min_eff = min(min_route_obs_dist, hard_stop_dist)
+        speed_scale = 0.0
+    else:
+        min_eff = min_route_obs_dist
+        speed_scale = 0.0 if path_blocked else compute_graduated_speed_scale(
+            min_route_obs_dist, stop_dist, early_dist
+        )
+
+    obstacle_behind_goal = bool(saw_behind_goal and not path_blocked)
+    return {
+        'path_blocked': bool(path_blocked),
+        'obstacle_behind_goal': obstacle_behind_goal,
+        'hard_stop': bool(hard_stop),
+        'min_route_obs_dist': float(min_eff if math.isfinite(min_eff) else 15.0),
+        'blocking_point': blocking_point or closest_corridor_pt,
+        'speed_scale': float(speed_scale),
+    }
+
+
+def _point_clear_of_arena_and_obstacles(px: float, py: float, active_obstacles, obs_xy=None) -> bool:
+    """Noktanın arena duvarları, orta bölme duvarı ve diğer aktif engellerden emniyetli uzaklıkta olduğunu doğrular."""
+    if px < -6.30 or px > 6.30 or py < -3.90 or py > 3.90:
+        return False
+    # Orta bölme duvarı (kapı açıklığı y in [-1.80, -0.20] hariç)
+    if abs(px) < 0.80 and (py > -0.32 or py < -1.68):
+        return False
+    if obs_xy is not None:
+        if math.hypot(px - obs_xy[0], py - obs_xy[1]) < 0.72:
+            return False
+    for o in (active_obstacles or []):
+        try:
+            ox = float(o.get('x'))
+            oy = float(o.get('y'))
+            if obs_xy is not None and math.hypot(ox - obs_xy[0], oy - obs_xy[1]) < 0.45:
+                continue
+            if math.hypot(px - ox, py - oy) < 0.68:
+                return False
+        except Exception:
+            continue
+    return True
+
+
+def _sample_route_point_at_distance(robot_x: float, robot_y: float, route_xy_remaining, target_dist: float, fallback_ux: float, fallback_uy: float):
+    """Hedef rota hattı üzerinde belirtilen ileri mesafedeki projeksiyon noktasını döndürür."""
+    pts = [(float(robot_x), float(robot_y))]
+    for wx, wy in (route_xy_remaining or []):
+        if math.hypot(wx - pts[-1][0], wy - pts[-1][1]) > 0.03:
+            pts.append((float(wx), float(wy)))
+    if len(pts) < 2:
+        return (
+            max(-6.25, min(6.25, robot_x + target_dist * fallback_ux)),
+            max(-3.85, min(3.85, robot_y + target_dist * fallback_uy)),
+        )
+
+    rem = max(0.20, float(target_dist))
+    for idx in range(len(pts) - 1):
+        ax, ay = pts[idx]
+        bx, by = pts[idx + 1]
+        seg_len = math.hypot(bx - ax, by - ay)
+        if seg_len < 1e-3:
+            continue
+        if rem <= seg_len:
+            frac = rem / seg_len
+            return (ax + frac * (bx - ax), ay + frac * (by - ay))
+        rem -= seg_len
+    return pts[-1]
+
+
+def compute_wide_side_bypass(
+    robot_x: float,
+    robot_y: float,
+    robot_yaw: float,
+    obs_x: float,
+    obs_y: float,
+    route_xy_remaining=None,
+    side_left_clear: float = 15.0,
+    side_right_clear: float = 15.0,
+    front_left_clear: float = 15.0,
+    front_right_clear: float = 15.0,
+    active_obstacles=None,
+    robot_width: float = 0.72,
+    fork_margin: float = 0.25,
+    safety_margin: float = 0.45,
+):
+    """
+    Engelin hemen arkasına/köşesine kıvrılmadan yan koridordan güvenli ara noktalar üretip
+    hedef hattına yumuşak açıyla bağlanan bypass rotası hesaplar.
+    Dönüş: (side_name, waypoints[(x, y), ...], chosen_offset)
+    """
+    # Hedef hattı doğrultusu
+    line_ux = math.cos(robot_yaw)
+    line_uy = math.sin(robot_yaw)
+    if route_xy_remaining:
+        for wx, wy in route_xy_remaining:
+            d = math.hypot(wx - robot_x, wy - robot_y)
+            if d > 0.30:
+                line_ux = (wx - robot_x) / d
+                line_uy = (wy - robot_y) / d
+                break
+
+    left_nx, left_ny = -line_uy, line_ux
+    right_nx, right_ny = line_uy, -line_ux
+
+    obs_along = max(0.55, (obs_x - robot_x) * line_ux + (obs_y - robot_y) * line_uy)
+    base_offset = (robot_width * 0.5) + fork_margin + safety_margin  # ~1.06 m
+    candidate_offsets = [max(1.25, base_offset + 0.19), max(1.10, base_offset + 0.04), 0.95]
+
+    entry_along = max(0.0, obs_along - 0.85)
+    pass_along = obs_along + 0.55
+    clear_along = obs_along + 1.55   # Çatal kuyruğu (-1.05 m) engelin arka köşesini tamamen geçer
+    rejoin_along = obs_along + 2.35  # Hedef hattına yumuşak diyagonal yeniden bağlanma
+
+    obs_xy = (obs_x, obs_y)
+    best = None
+
+    for side_name, nx, ny, sc_side, sc_front in (
+        ('sol', left_nx, left_ny, side_left_clear, front_left_clear),
+        ('sağ', right_nx, right_ny, side_right_clear, front_right_clear),
+    ):
+        for d_lat in candidate_offsets:
+            wp_entry = (
+                robot_x + entry_along * line_ux + d_lat * nx,
+                robot_y + entry_along * line_uy + d_lat * ny,
+            )
+            wp_pass = (
+                robot_x + pass_along * line_ux + d_lat * nx,
+                robot_y + pass_along * line_uy + d_lat * ny,
+            )
+            wp_clear = (
+                robot_x + clear_along * line_ux + d_lat * nx,
+                robot_y + clear_along * line_uy + d_lat * ny,
+            )
+            wp_rejoin = _sample_route_point_at_distance(
+                robot_x, robot_y, route_xy_remaining, rejoin_along, line_ux, line_uy
+            )
+            # Rejoin noktası engelin çok yakınına düşüyorsa hedef hattı boyunca ileri taşı
+            if math.hypot(wp_rejoin[0] - obs_x, wp_rejoin[1] - obs_y) < 0.95:
+                wp_rejoin = (
+                    max(-6.25, min(6.25, robot_x + (obs_along + 1.95) * line_ux)),
+                    max(-3.85, min(3.85, robot_y + (obs_along + 1.95) * line_uy)),
+                )
+
+            wps = [wp_entry, wp_pass, wp_clear, wp_rejoin]
+            # Tüm ara noktaları ve segment orta noktalarını duvar + engel çarpışmasına karşı doğrula
+            valid = True
+            prev_pt = (robot_x, robot_y)
+            for idx, wp in enumerate(wps):
+                if not _point_clear_of_arena_and_obstacles(wp[0], wp[1], active_obstacles, obs_xy=obs_xy):
+                    valid = False
+                    break
+                mid_x = 0.5 * (prev_pt[0] + wp[0])
+                mid_y = 0.5 * (prev_pt[1] + wp[1])
+                # İlk adımın orta noktası robotun önündeki engele uzak kalmalı, son adım arkadan bağlanır
+                mid_obs = obs_xy if idx in (0, 1, 2) else None
+                if not _point_clear_of_arena_and_obstacles(mid_x, mid_y, active_obstacles, obs_xy=mid_obs):
+                    valid = False
+                    break
+                prev_pt = wp
+
+            if not valid:
+                continue
+
+            corridor_clear = min(float(sc_side), float(sc_front))
+            score = corridor_clear + 0.45 * d_lat
+            if best is None or score > best[0]:
+                best = (score, side_name, wps, d_lat)
+
+    if best is not None:
+        return best[1], best[2], best[3]
+
+    # En dar yedek çözüm (arena sınırlarına güvenli sıkıştırma ile)
+    use_left = (side_left_clear >= side_right_clear)
+    nx, ny = (left_nx, left_ny) if use_left else (right_nx, right_ny)
+    side_name = 'sol' if use_left else 'sağ'
+    d_lat = 0.92
+    clamp = lambda x, y: (max(-6.25, min(6.25, x)), max(-3.85, min(3.85, y)))
+    wp1 = clamp(robot_x + d_lat * nx, robot_y + d_lat * ny)
+    wp2 = clamp(robot_x + (obs_along + 0.55) * line_ux + d_lat * nx, robot_y + (obs_along + 0.55) * line_uy + d_lat * ny)
+    wp3 = clamp(robot_x + (obs_along + 1.45) * line_ux + d_lat * nx, robot_y + (obs_along + 1.45) * line_uy + d_lat * ny)
+    wp4 = clamp(*_sample_route_point_at_distance(robot_x, robot_y, route_xy_remaining, obs_along + 2.15, line_ux, line_uy))
+    return side_name, [wp1, wp2, wp3, wp4], d_lat
 
 
 class HybridMissionNode(Node):
@@ -84,6 +407,9 @@ class HybridMissionNode(Node):
         self.declare_parameter('obstacle_wait_before_bypass_sec', 15.0)
         self.declare_parameter('obstacle_snapshot_delay_sec', 2.0)
         self.declare_parameter('warning_beep_interval_sec', 2.0)
+        self.declare_parameter('early_detect_distance_m', 2.60)
+        self.declare_parameter('corridor_half_width_m', 0.48)
+        self.declare_parameter('video_record_dir', '')
 
         self.spawn_x = float(self.get_parameter('spawn_x').value)
         self.spawn_y = float(self.get_parameter('spawn_y').value)
@@ -106,6 +432,13 @@ class HybridMissionNode(Node):
         self.bypass_wait_limit = float(self.get_parameter('obstacle_wait_before_bypass_sec').value)
         self.snapshot_delay_sec = float(self.get_parameter('obstacle_snapshot_delay_sec').value)
         self.beep_interval_sec = float(self.get_parameter('warning_beep_interval_sec').value)
+        self.early_detect_dist = float(self.get_parameter('early_detect_distance_m').value)
+        self.corridor_half_width = float(self.get_parameter('corridor_half_width_m').value)
+        rec_dir_param = str(self.get_parameter('video_record_dir').value).strip()
+        self.video_record_dir = rec_dir_param if rec_dir_param else os.path.expanduser('~/forklift_kayitlar')
+        self.obs_stop_dist = 0.55
+        self.obs_resume_dist = 0.68
+        self.hard_stop_thresh = 0.28
 
         # Fabrika topolojik düğüm ağı (A, B, C, D istasyonları + kapı koridoru)
         self.nodes = {
@@ -189,10 +522,28 @@ class HybridMissionNode(Node):
         self.manual_switch_active = False
         self.emergency_stop_active = False
         self.obstacle_detected = False
+        self.raw_obstacle_stop = False
         self.obstacle_slow = False
+        self.raw_speed_scale = 1.0
+        self.corridor_speed_scale = 1.0
         self.min_obstacle_dist = 15.0
         self.side_left_clear = 15.0
         self.side_right_clear = 15.0
+        self.front_left_clear = 15.0
+        self.front_right_clear = 15.0
+        self.latest_obstacle_info = None
+        self.latest_obstacle_info_time = 0.0
+        self.last_corridor_eval = {
+            'path_blocked': False,
+            'obstacle_behind_goal': False,
+            'hard_stop': False,
+            'min_route_obs_dist': 15.0,
+            'blocking_point': None,
+            'speed_scale': 1.0,
+        }
+        self.current_blocking_xy = None
+        self.bypass_obstacle_xy = None
+        self.active_obstacles = {}  # id -> {'id', 'model_name', 'x', 'y', 'active'}
 
         self.is_loaded = False
         self.battery_pct = 100.0
@@ -245,6 +596,16 @@ class HybridMissionNode(Node):
 
         self.bridge = CvBridge()
         self.latest_front_bgr = None
+        self.sub_front_cam = None
+        self.task_cam_gate_active = False
+        self.video_recording_active = False
+        self.video_writer = None
+        self.video_filepath = ''
+        self.video_stage = ''
+        self.video_station = ''
+        self.video_frame_count = 0
+        self.video_start_mono = 0.0
+        self.video_last_log_mono = 0.0
 
         # Odometri ve çatal kontrol durumu
         self.odom_received = False
@@ -287,6 +648,13 @@ class HybridMissionNode(Node):
 
         self._load_advanced_mission_config()
 
+        latched_qos = QoSProfile(
+            history=HistoryPolicy.KEEP_LAST,
+            depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+
         # Yayıncılar
         self.tf_broadcaster = TransformBroadcaster(self)
         self.pub_cmd_vel = self.create_publisher(
@@ -300,6 +668,8 @@ class HybridMissionNode(Node):
         self.pub_bypass_evt = self.create_publisher(String, '/safety/bypass_event', 10)
         self.pub_dropoff_chk = self.create_publisher(String, '/safety/dropoff_check', 10)
         self.pub_electrical = self.create_publisher(String, '/robot/electrical', 10)
+        self.pub_cam_gate = self.create_publisher(Bool, '/camera/task_active', latched_qos)
+        self.pub_cam_gate.publish(Bool(data=False))
 
         # Abonelikler
         self.create_subscription(Odometry, '/localization/odom', self.loc_odom_cb, 20)
@@ -310,10 +680,13 @@ class HybridMissionNode(Node):
         self.create_subscription(Vector3, '/perception/line_error', self.line_cb, 10)
         self.create_subscription(Bool, '/safety/obstacle_stop', self.obstacle_cb, 10)
         self.create_subscription(Bool, '/safety/obstacle_slow', self.obstacle_slow_cb, 10)
+        self.create_subscription(Float32, '/safety/speed_scale', self.speed_scale_cb, 10)
         self.create_subscription(Float32, '/safety/min_obstacle_distance', self.obstacle_dist_cb, 10)
         self.create_subscription(Vector3, '/safety/side_clearances', self.side_clear_cb, 10)
+        self.create_subscription(String, '/safety/obstacle_info', self.obstacle_info_cb, 10)
+        self.create_subscription(String, '/safety/active_obstacles', self.active_obstacles_cb, latched_qos)
         self.create_subscription(String, '/safety/obstacle_cleared', self.obstacle_cleared_cb, 10)
-        self.create_subscription(Image, '/front_camera/image_raw', self.front_cam_cb, 5)
+        # Ön kamera başlangıçta kapalıdır; yalnızca yanaşma/yük alma/bırakma veya kısa Engel Bildirimi karesinde açılır.
 
         self.create_subscription(Bool, '/hardware/mode_switch', self.mode_switch_cb, 10)
         self.create_subscription(Bool, '/hardware/emergency_stop', self.estop_cb, 10)
@@ -336,6 +709,48 @@ class HybridMissionNode(Node):
             f'adım sayısı: {len(self.mission_steps)}, kapasite: {self.rated_payload_kg:.0f} kg).'
         )
 
+    def _normalize_mission_steps(self, raw_steps):
+        """YAML/JSON görev adımlarını doğrular, pasif adımları eler ve pallet_A3 kısayollarını eksiksiz açar."""
+        normalized = []
+        for raw in (raw_steps or []):
+            if not isinstance(raw, dict):
+                continue
+            if raw.get('enabled', True) is False:
+                continue
+            if 'station' not in raw and str(raw.get('pallet', '')).strip() == 'pallet_A3':
+                normalized.extend([
+                    {
+                        'stage': 4,
+                        'label': 'Aşama 4: A3 (pallet_A3) Yük Alımı',
+                        'action': 'pickup',
+                        'station': 'A3',
+                        'pallet': 'pallet_A3',
+                        'expected_dropoff': 'B2',
+                        'expected_rfid': 'RFID-ST-A3',
+                    },
+                    {
+                        'stage': 4,
+                        'label': 'Aşama 4: B2 İstasyonuna Bırakma',
+                        'action': 'dropoff',
+                        'station': 'B2',
+                        'pallet': 'pallet_A3',
+                        'expected_rfid': 'RFID-ST-B2',
+                    },
+                    {
+                        'stage': 4,
+                        'label': 'Aşama 4: Başlangıç Alanına Dönüş',
+                        'action': 'visit',
+                        'station': 'START',
+                    },
+                ])
+                continue
+            st = str(raw.get('station', '')).strip()
+            if st not in self.nodes:
+                self.get_logger().warn(f'Geçersiz istasyon adımı atlandı: {raw}')
+                continue
+            normalized.append(dict(raw))
+        return normalized
+
     def _load_advanced_mission_config(self):
         cfg_path = self.mission_config_file
         if not cfg_path:
@@ -352,9 +767,9 @@ class HybridMissionNode(Node):
                     data = yaml.safe_load(f) or {}
                 if 'rated_payload_kg' in data:
                     self.rated_payload_kg = float(data['rated_payload_kg'])
-                steps = data.get('steps', [])
+                steps = self._normalize_mission_steps(data.get('steps', []))
                 if steps:
-                    self.mission_steps = list(steps)
+                    self.mission_steps = steps
                     return
             except Exception as exc:
                 self.get_logger().warn(f'Görev konfigürasyonu okunamadı ({cfg_path}): {exc}')
@@ -365,12 +780,14 @@ class HybridMissionNode(Node):
             {'stage': 1, 'label': 'Aşama 1: C Ziyareti', 'action': 'visit', 'station': 'C'},
             {'stage': 1, 'label': 'Aşama 1: D Ziyareti', 'action': 'visit', 'station': 'D'},
             {'stage': 1, 'label': 'Aşama 1: Başlangıç Dönüşü', 'action': 'visit', 'station': 'START'},
-            {'stage': 2, 'label': 'Aşama 2: Başlangıçtan Yük Al', 'action': 'pickup', 'station': 'START_PICK', 'expected_dropoff': 'C', 'expected_rfid': 'RFID-ST-START'},
+            {'stage': 2, 'label': 'Aşama 2: Başlangıçtan Yük Al', 'action': 'pickup', 'station': 'START_PICK', 'pallet': 'pallet_START', 'expected_dropoff': 'C', 'expected_rfid': 'RFID-ST-START'},
             {'stage': 2, 'label': 'Aşama 2: A Üzerinden Geçiş', 'action': 'visit', 'station': 'A'},
-            {'stage': 2, 'label': 'Aşama 2: C Noktasına Bırak', 'action': 'dropoff', 'station': 'C', 'expected_rfid': 'RFID-ST-C'},
-            {'stage': 3, 'label': 'Aşama 3: B Noktasından Al', 'action': 'pickup', 'station': 'B', 'expected_dropoff': 'D', 'expected_rfid': 'RFID-ST-B'},
-            {'stage': 3, 'label': 'Aşama 3: D Noktasına Bırak', 'action': 'dropoff', 'station': 'D', 'expected_rfid': 'RFID-ST-D'},
-            {'stage': 3, 'label': 'Aşama 3: Başlangıç Dönüşü', 'action': 'visit', 'station': 'START'},
+            {'stage': 2, 'label': 'Aşama 2: C Noktasına Bırak', 'action': 'dropoff', 'station': 'C', 'pallet': 'pallet_START', 'expected_rfid': 'RFID-ST-C'},
+            {'stage': 3, 'label': 'Aşama 3: B Noktasından Al', 'action': 'pickup', 'station': 'B', 'pallet': 'pallet_B', 'expected_dropoff': 'D', 'expected_rfid': 'RFID-ST-B'},
+            {'stage': 3, 'label': 'Aşama 3: D Noktasına Bırak', 'action': 'dropoff', 'station': 'D', 'pallet': 'pallet_B', 'expected_rfid': 'RFID-ST-D'},
+            {'stage': 4, 'label': 'Aşama 4: A3 (pallet_A3) Yük Alımı', 'action': 'pickup', 'station': 'A3', 'pallet': 'pallet_A3', 'expected_dropoff': 'B2', 'expected_rfid': 'RFID-ST-A3'},
+            {'stage': 4, 'label': 'Aşama 4: B2 İstasyonuna Bırakma', 'action': 'dropoff', 'station': 'B2', 'pallet': 'pallet_A3', 'expected_rfid': 'RFID-ST-B2'},
+            {'stage': 4, 'label': 'Aşama 4: Başlangıç Dönüşü', 'action': 'visit', 'station': 'START'},
         ]
 
     def set_sequence_cb(self, msg: String):
@@ -379,9 +796,11 @@ class HybridMissionNode(Node):
             data = json.loads(msg.data)
             steps = data.get('steps', data) if isinstance(data, dict) else data
             if isinstance(steps, list) and steps:
-                self.mission_steps = steps
-                self.step_index = 0
-                self.get_logger().info(f'Yeni görev sırası yüklendi ({len(steps)} adım).')
+                norm = self._normalize_mission_steps(steps)
+                if norm:
+                    self.mission_steps = norm
+                    self.step_index = 0
+                    self.get_logger().info(f'Yeni görev sırası yüklendi ({len(norm)} adım).')
         except Exception as exc:
             self.get_logger().warn(f'Geçersiz görev sırası JSON verisi: {exc}')
 
@@ -514,10 +933,15 @@ class HybridMissionNode(Node):
         self.line_valid = (msg.z > 0.5)
 
     def obstacle_cb(self, msg: Bool):
-        self.obstacle_detected = bool(msg.data)
+        self.raw_obstacle_stop = bool(msg.data)
+        if self.latest_obstacle_info is None:
+            self.obstacle_detected = self.raw_obstacle_stop
 
     def obstacle_slow_cb(self, msg: Bool):
         self.obstacle_slow = bool(msg.data)
+
+    def speed_scale_cb(self, msg: Float32):
+        self.raw_speed_scale = max(0.0, min(1.0, float(msg.data)))
 
     def obstacle_dist_cb(self, msg: Float32):
         self.min_obstacle_dist = float(msg.data)
@@ -526,9 +950,247 @@ class HybridMissionNode(Node):
         self.side_left_clear = float(msg.x)
         self.side_right_clear = float(msg.y)
 
+    def obstacle_info_cb(self, msg: String):
+        try:
+            data = json.loads(msg.data)
+            self.latest_obstacle_info = data
+            self.latest_obstacle_info_time = time.monotonic()
+            self.side_left_clear = float(data.get('left_clear', self.side_left_clear))
+            self.side_right_clear = float(data.get('right_clear', self.side_right_clear))
+            self.front_left_clear = float(data.get('front_left_clear', self.front_left_clear))
+            self.front_right_clear = float(data.get('front_right_clear', self.front_right_clear))
+        except Exception:
+            pass
+
+    def active_obstacles_cb(self, msg: String):
+        try:
+            data = json.loads(msg.data)
+            items = data.get('obstacles', data) if isinstance(data, dict) else data
+            updated = {}
+            if isinstance(items, list):
+                for item in items:
+                    if not isinstance(item, dict) or not item.get('active', True):
+                        continue
+                    oid = str(item.get('id') or item.get('model_name') or '')
+                    if not oid:
+                        continue
+                    updated[oid] = dict(item)
+            self.active_obstacles = updated
+        except Exception:
+            pass
+
+    def _set_front_camera_enabled(self, enable: bool, reason: str = ''):
+        if enable and self.sub_front_cam is None:
+            self.sub_front_cam = self.create_subscription(
+                Image, '/front_camera/image_raw', self.front_cam_cb, 5
+            )
+            self.get_logger().info(f'Ön kamera açıldı ({reason}).')
+        elif (not enable) and self.sub_front_cam is not None:
+            try:
+                self.destroy_subscription(self.sub_front_cam)
+            except Exception:
+                pass
+            self.sub_front_cam = None
+            self.latest_front_bgr = None
+            self.get_logger().info(f'Ön kamera kapatıldı ({reason}).')
+
+    def _append_video_log(self, event: str, extra: dict = None):
+        try:
+            os.makedirs(self.video_record_dir, exist_ok=True)
+            log_path = os.path.join(self.video_record_dir, 'task_video_log.jsonl')
+            rec = {
+                'event': event,
+                'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
+                'x': round(self.robot_x, 3),
+                'y': round(self.robot_y, 3),
+                'phase': self.phase,
+                'stage': self.video_stage,
+                'station': self.video_station,
+                'video_file': self.video_filepath,
+                'frames': self.video_frame_count,
+            }
+            if extra:
+                rec.update(extra)
+            with open(log_path, 'a', encoding='utf-8') as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + '\n')
+        except Exception:
+            pass
+
+    def _start_task_video_recording(self, stage: str, station: str):
+        os.makedirs(self.video_record_dir, exist_ok=True)
+        stamp = time.strftime('%Y%m%d_%H%M%S')
+        safe_st = ''.join(ch if ch.isalnum() or ch in ('_', '-') else '_' for ch in str(station or 'ST'))
+        self.video_filepath = os.path.join(self.video_record_dir, f'task_{stamp}_{safe_st}_{stage}.mp4')
+        self.video_writer = None  # İlk kamera karesinde gerçek çözünürlükle açılır
+        self.video_recording_active = True
+        self.video_stage = stage
+        self.video_station = station
+        self.video_frame_count = 0
+        self.video_start_mono = time.monotonic()
+        self.video_last_log_mono = self.video_start_mono
+        self._append_video_log('START')
+        self.get_logger().info(
+            f'Görev video kaydı başlatıldı [{time.strftime("%H:%M:%S")}] | '
+            f'Konum: ({self.robot_x:.2f}, {self.robot_y:.2f}) m | '
+            f'Aşama: {stage} ({station}) -> {self.video_filepath}'
+        )
+
+    def _stop_task_video_recording(self):
+        if not self.video_recording_active:
+            return
+        dur = max(0.0, time.monotonic() - self.video_start_mono)
+        if self.video_writer is not None:
+            try:
+                self.video_writer.release()
+            except Exception:
+                pass
+            self.video_writer = None
+        self._append_video_log('STOP', {'duration_sec': round(dur, 2)})
+        self.get_logger().info(
+            f'Görev video kaydı durduruldu [{time.strftime("%H:%M:%S")}] | '
+            f'Konum: ({self.robot_x:.2f}, {self.robot_y:.2f}) m | '
+            f'Aşama: {self.video_stage} ({self.video_station}) | '
+            f'Kare: {self.video_frame_count} ({dur:.1f} sn) -> {self.video_filepath}'
+        )
+        self.video_recording_active = False
+        self.video_stage = ''
+        self.video_station = ''
+        self.video_filepath = ''
+        self.video_frame_count = 0
+
+    def _is_docking_approach_now(self) -> bool:
+        if not self.active_route or self.route_index >= len(self.active_route):
+            return False
+        target_name = self.active_route[self.route_index]
+        prev_name = self.active_route[self.route_index - 1] if self.route_index > 0 else self.current_node
+        is_rev_seg = (prev_name, target_name) in self.reverse_dock_segments
+
+        if self.phase == 'ADV_MOVING':
+            action = str((self.active_step or {}).get('action', 'visit'))
+            if action not in ('pickup', 'dropoff'):
+                return False
+            if is_rev_seg:
+                return True
+            if self.route_index == len(self.active_route) - 1 and target_name in self.nodes:
+                tx, ty, _ = self.nodes[target_name]
+                return math.hypot(tx - self.robot_x, ty - self.robot_y) <= 2.20
+            return False
+
+        if self.phase in ('GO_TO_PICKUP', 'GO_TO_DROPOFF'):
+            if is_rev_seg:
+                return True
+            if self.route_index == len(self.active_route) - 1 and target_name in self.nodes:
+                tx, ty, _ = self.nodes[target_name]
+                return math.hypot(tx - self.robot_x, ty - self.robot_y) <= 2.20
+            return False
+
+        return False
+
+    def _current_video_stage_and_station(self):
+        if self.phase in ('ADV_PICKING_UP', 'PICKING_UP'):
+            st = str((self.active_step or {}).get('station', self.pickup_target or self.current_node))
+            return 'YUK_ALMA', st
+        if self.phase in ('ADV_DROPPING_OFF', 'DROPPING_OFF'):
+            st = str((self.active_step or {}).get('station', self.dropoff_target or self.current_node))
+            return 'YUK_BIRAKMA', st
+        if self.phase == 'ADV_MOVING':
+            act = str((self.active_step or {}).get('action', ''))
+            st = str((self.active_step or {}).get('station', self.current_node))
+            return ('YANASMA_ALMA' if act == 'pickup' else 'YANASMA_BIRAKMA'), st
+        if self.phase == 'GO_TO_PICKUP':
+            return 'YANASMA_ALMA', (self.pickup_target or self.current_node)
+        if self.phase == 'GO_TO_DROPOFF':
+            return 'YANASMA_BIRAKMA', (self.dropoff_target or self.current_node)
+        return 'ISLEM', self.current_node
+
+    def _update_camera_and_video_lifecycle(self):
+        """Kamera ve video kaydını yalnızca yanaşma, yük alma, yük bırakma (ve kısa Engel Bildirimi karesi) için açık tutar."""
+        in_inactive_mode = (self.emergency_stop_active or self.manual_switch_active)
+        dock_approach = (not in_inactive_mode) and self._is_docking_approach_now()
+        want_task_video = (not in_inactive_mode) and should_record_task_video(
+            self.phase, is_docking_approach=dock_approach
+        )
+        want_obs_cam = (
+            (not in_inactive_mode)
+            and (self.obstacle_wait_sec >= max(0.35, self.snapshot_delay_sec - 0.85))
+            and (not self.snapshot_sent_for_stop)
+        )
+
+        if want_task_video != self.task_cam_gate_active:
+            self.task_cam_gate_active = want_task_video
+            self.pub_cam_gate.publish(Bool(data=want_task_video))
+
+        if want_task_video:
+            stage, station = self._current_video_stage_and_station()
+            if not self.video_recording_active:
+                self._start_task_video_recording(stage, station)
+            elif self.video_station != station:
+                self._stop_task_video_recording()
+                self._start_task_video_recording(stage, station)
+            elif self.video_stage != stage:
+                self.video_stage = stage
+                self._append_video_log('STAGE_CHANGE')
+                self.get_logger().info(
+                    f'Kayıt aşaması güncellendi [{time.strftime("%H:%M:%S")}] | '
+                    f'Konum: ({self.robot_x:.2f}, {self.robot_y:.2f}) m | Aşama: {stage} ({station})'
+                )
+        elif self.video_recording_active:
+            self._stop_task_video_recording()
+
+        need_front_cam = want_task_video or want_obs_cam
+        if need_front_cam:
+            reason = f'{self.video_stage}:{self.video_station}' if want_task_video else 'Engel Bildirimi'
+            self._set_front_camera_enabled(True, reason=reason)
+        else:
+            self._set_front_camera_enabled(False, reason='aşama dışı / işlem tamamlandı')
+
     def front_cam_cb(self, msg: Image):
         try:
-            self.latest_front_bgr = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
+            frame = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
+            self.latest_front_bgr = frame
+        except Exception:
+            return
+
+        if not self.video_recording_active:
+            return
+
+        try:
+            stamped = frame.copy()
+            h, w = stamped.shape[:2]
+            now_str = time.strftime('%Y-%m-%d %H:%M:%S')
+            overlay = f'{now_str} | X:{self.robot_x:.2f} Y:{self.robot_y:.2f} m | {self.video_stage} [{self.video_station}]'
+            cv2.rectangle(stamped, (0, 0), (w, 34), (12, 18, 28), -1)
+            cv2.putText(
+                stamped, overlay, (10, 23),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.56, (0, 235, 255), 2, cv2.LINE_AA
+            )
+
+            if self.video_writer is None:
+                writer = cv2.VideoWriter(
+                    self.video_filepath,
+                    cv2.VideoWriter_fourcc(*'mp4v'),
+                    15.0,
+                    (w, h),
+                )
+                if not writer.isOpened():
+                    self.video_filepath = os.path.splitext(self.video_filepath)[0] + '.avi'
+                    writer = cv2.VideoWriter(
+                        self.video_filepath,
+                        cv2.VideoWriter_fourcc(*'MJPG'),
+                        15.0,
+                        (w, h),
+                    )
+                if writer.isOpened():
+                    self.video_writer = writer
+
+            if self.video_writer is not None:
+                self.video_writer.write(stamped)
+                self.video_frame_count += 1
+
+            now_m = time.monotonic()
+            if (now_m - self.video_last_log_mono) >= 1.0:
+                self.video_last_log_mono = now_m
+                self._append_video_log('FRAME_TICK')
         except Exception:
             pass
 
@@ -688,25 +1350,32 @@ class HybridMissionNode(Node):
         self.resume_ramp_until = time.monotonic() + 1.6
 
     def obstacle_cleared_cb(self, msg: String):
-        """Panelden veya sahneden engel kaldırıldığında bekleme/bypass durumunu anında temizler."""
+        """Yalnızca kaldırılan ilgili engeli listeden düşer; başka aktif engel yolu kapatıyorsa ona dokunmaz."""
         ox, oy = None, None
+        obs_id = ''
+        remaining_count = 0
+        remaining_obs = None
         try:
             payload = json.loads(msg.data)
             ox = payload.get('x')
             oy = payload.get('y')
+            obs_id = str(payload.get('obstacle_id') or payload.get('id') or '')
+            remaining_count = int(payload.get('remaining_active_count', 0))
+            remaining_obs = payload.get('remaining_obstacles')
         except Exception:
             pass
 
-        was_bypass = self.bypass_active
-        was_waiting = (self.obstacle_wait_sec > 0.0 or self.warning_sound_active or self.obstacle_detected)
+        # Aktif engel sözlüğünden yalnızca ilgili engeli çıkar
+        if obs_id and obs_id in self.active_obstacles:
+            self.active_obstacles.pop(obs_id, None)
+        elif isinstance(remaining_obs, list):
+            self.active_obstacles = {
+                str(o.get('id') or o.get('model_name')): dict(o)
+                for o in remaining_obs
+                if isinstance(o, dict) and (o.get('id') or o.get('model_name'))
+            }
 
-        self.obstacle_detected = False
-        self.obstacle_slow = False
-        self.obstacle_wait_sec = 0.0
-        self.last_beep_wait_sec = -10.0
-        self.snapshot_sent_for_stop = False
-        self.publish_warning_sound(False)
-
+        fx, fy = None, None
         if ox is not None and oy is not None:
             try:
                 fx, fy = float(ox), float(oy)
@@ -715,21 +1384,71 @@ class HybridMissionNode(Node):
                     if math.hypot(px - fx, py - fy) > 0.85
                 ]
             except Exception:
-                pass
+                fx, fy = None, None
 
-        if was_bypass:
+        # Kaldırılan engel şu an bypass edilen veya önümüzdeki engel mi kontrol et
+        removed_was_bypass_target = True
+        if self.bypass_active and self.bypass_obstacle_xy is not None and fx is not None and fy is not None:
+            removed_was_bypass_target = (math.hypot(self.bypass_obstacle_xy[0] - fx, self.bypass_obstacle_xy[1] - fy) <= 1.05)
+
+        removed_was_blocking = True
+        if self.current_blocking_xy is not None and fx is not None and fy is not None:
+            removed_was_blocking = (math.hypot(self.current_blocking_xy[0] - fx, self.current_blocking_xy[1] - fy) <= 1.05)
+        elif fx is not None and fy is not None and remaining_count > 0:
+            removed_was_blocking = (math.hypot(self.robot_x - fx, self.robot_y - fy) <= 1.85)
+
+        other_active_still_blocks = False
+        if remaining_count > 0 and isinstance(remaining_obs, list):
+            c = math.cos(self.robot_yaw)
+            s = math.sin(self.robot_yaw)
+            for o in remaining_obs:
+                try:
+                    rx = float(o.get('x')) - self.robot_x
+                    ry = float(o.get('y')) - self.robot_y
+                    along = rx * c + ry * s
+                    lat = abs(-rx * s + ry * c)
+                    if 0.0 <= along <= (self.obs_stop_dist + 0.50) and lat <= (self.corridor_half_width + 0.20):
+                        other_active_still_blocks = True
+                        break
+                except Exception:
+                    continue
+
+        was_bypass = self.bypass_active
+        was_waiting = (self.obstacle_wait_sec > 0.0 or self.warning_sound_active or self.obstacle_detected)
+
+        if was_bypass and (removed_was_bypass_target or remaining_count == 0):
             self.bypass_active = False
             self.bypass_waypoints = []
             self.bypass_index = 0
+            self.bypass_obstacle_xy = None
             self.bypass_cooldown_until = time.monotonic() + 1.2
+            self.obstacle_detected = False
+            self.obstacle_slow = False
+            self.obstacle_wait_sec = 0.0
+            self.last_beep_wait_sec = -10.0
+            self.snapshot_sent_for_stop = False
+            self.current_blocking_xy = None
+            self.publish_warning_sound(False)
             self.rejoin_active_route_forward(allow_skip=True)
+            self.publish_ros_path(self.active_route)
             self.get_logger().info(
-                'Engel kaldırıldı; geçici dolaşma iptal edilip ana rotadaki ileri düğüme yumuşak bağlanılıyor.'
+                f'İlgili engel ({obs_id or "tekil"}) kaldırıldı; dolaşma iptal edilip ana rotadaki ileri düğüme yumuşak bağlanılıyor.'
             )
-        elif was_waiting:
+        elif was_waiting and (removed_was_blocking or remaining_count == 0) and not other_active_still_blocks:
+            self.obstacle_detected = False
+            self.obstacle_slow = False
+            self.obstacle_wait_sec = 0.0
+            self.last_beep_wait_sec = -10.0
+            self.snapshot_sent_for_stop = False
+            self.current_blocking_xy = None
+            self.publish_warning_sound(False)
             self.rejoin_active_route_forward(allow_skip=False)
             self.get_logger().info(
-                'Engel kaldırıldı; bekleme sayacı ve ikaz sıfırlandı, rotaya yumuşak devam ediliyor.'
+                f'İlgili engel ({obs_id or "tekil"}) kaldırıldı; bekleme sayacı ve ikaz sıfırlandı, rotaya yumuşak devam ediliyor.'
+            )
+        else:
+            self.get_logger().info(
+                f'Engel ({obs_id or "tekil"}) listeden çıkarıldı; diğer aktif engel(ler) ({remaining_count}) için koruma sürüyor.'
             )
 
     def command_fork_height(self, height_m: float):
@@ -814,12 +1533,41 @@ class HybridMissionNode(Node):
         self.pub_warning.publish(String(data=json.dumps(payload, ensure_ascii=False)))
         self.warning_sound_active = bool(active)
 
+    def _remaining_route_xy(self):
+        if not self.active_route or self.route_index >= len(self.active_route):
+            return []
+        pts = []
+        for n in self.active_route[self.route_index:]:
+            if n in self.nodes:
+                nx, ny, _ = self.nodes[n]
+                pts.append((float(nx), float(ny)))
+        return pts
+
+    def _publish_bypass_ros_path(self, bypass_wps):
+        path_msg = Path()
+        path_msg.header.stamp = self.get_clock().now().to_msg()
+        path_msg.header.frame_id = 'map'
+        pts = [(self.robot_x, self.robot_y)] + list(bypass_wps)
+        for wx, wy in pts:
+            ps = PoseStamped()
+            ps.header = path_msg.header
+            ps.pose.position.x = float(wx)
+            ps.pose.position.y = float(wy)
+            ps.pose.orientation.w = 1.0
+            path_msg.poses.append(ps)
+        self.pub_path.publish(path_msg)
+
     def publish_obstacle_camera_alert(self):
         """Engel önünde kısa sabit bekleme sonrası ön kamera fotoğrafıyla tekil bildirim üret."""
-        obs_dist = max(0.20, min(3.0, self.min_obstacle_dist))
-        ox = self.robot_x + (0.20 + obs_dist) * math.cos(self.robot_yaw)
-        oy = self.robot_y + (0.20 + obs_dist) * math.sin(self.robot_yaw)
+        if self.current_blocking_xy is not None:
+            ox, oy = self.current_blocking_xy
+            obs_dist = max(0.18, min(3.0, math.hypot(ox - self.robot_x, oy - self.robot_y) - 0.20))
+        else:
+            obs_dist = max(0.18, min(3.0, self.min_obstacle_dist))
+            ox = self.robot_x + (0.20 + obs_dist) * math.cos(self.robot_yaw)
+            oy = self.robot_y + (0.20 + obs_dist) * math.sin(self.robot_yaw)
         now_t = time.monotonic()
+        now_hms = time.strftime('%H:%M:%S')
 
         # Aynı engelde mükerrer bildirim yağmurunu önle
         self.recent_alert_positions = [
@@ -834,10 +1582,11 @@ class HybridMissionNode(Node):
         if self.latest_front_bgr is not None:
             try:
                 small = cv2.resize(self.latest_front_bgr, (384, 288))
+                cv2.rectangle(small, (0, 0), (384, 30), (12, 18, 28), -1)
                 cv2.putText(
                     small,
-                    f'ENGEL ({ox:.2f}, {oy:.2f})m | {obs_dist:.2f}m',
-                    (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 220, 255), 2, cv2.LINE_AA
+                    f'{now_hms} | ENGEL ({ox:.2f},{oy:.2f})m | {obs_dist:.2f}m',
+                    (8, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (0, 220, 255), 2, cv2.LINE_AA
                 )
                 ok, buf = cv2.imencode('.jpg', small, [int(cv2.IMWRITE_JPEG_QUALITY), 72])
                 if ok:
@@ -851,79 +1600,86 @@ class HybridMissionNode(Node):
             'title': 'Engel Bildirimi',
             'x': round(ox, 2),
             'y': round(oy, 2),
+            'robot_x': round(self.robot_x, 2),
+            'robot_y': round(self.robot_y, 2),
             'distance_m': round(obs_dist, 2),
             'is_loaded': bool(self.is_loaded),
             'active_node': self.current_node,
-            'timestamp': time.strftime('%H:%M:%S'),
+            'timestamp': now_hms,
             'image_b64': img_b64,
         }
         self.pub_obs_alert.publish(String(data=json.dumps(alert, ensure_ascii=False)))
         self.get_logger().warn(
-            f'Engel bildirimi gönderildi (#{self.alert_counter}): '
-            f'konum ({ox:.2f}, {oy:.2f}) m, mesafe {obs_dist:.2f} m.'
+            f'Engel bildirimi gönderildi (#{self.alert_counter}) [{now_hms}]: '
+            f'engel ({ox:.2f}, {oy:.2f}) m, robot ({self.robot_x:.2f}, {self.robot_y:.2f}) m, mesafe {obs_dist:.2f} m.'
         )
 
     def start_obstacle_bypass(self):
-        """15 saniye bekledikten sonra engelin açık tarafından güvenli dolaşma rotası kur."""
-        # Açık tarafı yan LiDAR boşluğu + arena sınır kontrolüne göre seç
-        fwd_x = math.cos(self.robot_yaw)
-        fwd_y = math.sin(self.robot_yaw)
-        left_nx, left_ny = -fwd_y, fwd_x
-        right_nx, right_ny = fwd_y, -fwd_x
+        """15 saniye bekledikten sonra engel gerçekten rota koridorunu kesiyorsa geniş yan koridordan güvenli ara noktalarla dolaş."""
+        corridor_eval = self.last_corridor_eval or {}
+        if not should_bypass_obstacle(
+            corridor_eval.get('path_blocked', True),
+            corridor_eval.get('obstacle_behind_goal', False),
+        ):
+            self.get_logger().info(
+                'Engel rota/hedef koridorunu kesmiyor veya hedefin arkasında; bypass açılmadı, temiz rota korunuyor.'
+            )
+            self.obstacle_wait_sec = 0.0
+            self.last_beep_wait_sec = -10.0
+            self.snapshot_sent_for_stop = False
+            self.publish_warning_sound(False)
+            return
 
-        d_lat = 0.95
-        d_fwd = max(1.25, min(2.0, self.min_obstacle_dist + 1.15))
+        if self.current_blocking_xy is not None:
+            obs_x, obs_y = self.current_blocking_xy
+        else:
+            obs_dist = max(0.25, min(2.5, self.min_obstacle_dist))
+            obs_x = self.robot_x + (0.20 + obs_dist) * math.cos(self.robot_yaw)
+            obs_y = self.robot_y + (0.20 + obs_dist) * math.sin(self.robot_yaw)
 
-        def side_score(nx, ny, lidar_clear):
-            tx = self.robot_x + d_lat * nx
-            ty = self.robot_y + d_lat * ny
-            if tx < -6.35 or tx > 6.35 or ty < -3.95 or ty > 3.95:
-                return -10.0
-            # Orta bölme duvarı y > -0.35 veya y < -1.65 bölgesinde x in [-0.75, 0.75] engellidir
-            if abs(tx) < 0.75 and (ty > -0.35 or ty < -1.65):
-                return -10.0
-            return lidar_clear
-
-        l_score = side_score(left_nx, left_ny, self.side_left_clear)
-        r_score = side_score(right_nx, right_ny, self.side_right_clear)
-        use_left = (l_score >= r_score)
-        nx, ny = (left_nx, left_ny) if use_left else (right_nx, right_ny)
-        side_name = 'sol' if use_left else 'sağ'
-
-        p1 = (
-            max(-6.3, min(6.3, self.robot_x + d_lat * nx)),
-            max(-3.9, min(3.9, self.robot_y + d_lat * ny)),
-        )
-        p2 = (
-            max(-6.3, min(6.3, p1[0] + d_fwd * fwd_x)),
-            max(-3.9, min(3.9, p1[1] + d_fwd * fwd_y)),
-        )
-        p3 = (
-            max(-6.3, min(6.3, self.robot_x + d_fwd * fwd_x)),
-            max(-3.9, min(3.9, self.robot_y + d_fwd * fwd_y)),
+        route_rem = self._remaining_route_xy()
+        side_name, wps, d_lat = compute_wide_side_bypass(
+            robot_x=self.robot_x,
+            robot_y=self.robot_y,
+            robot_yaw=self.robot_yaw,
+            obs_x=obs_x,
+            obs_y=obs_y,
+            route_xy_remaining=route_rem,
+            side_left_clear=self.side_left_clear,
+            side_right_clear=self.side_right_clear,
+            front_left_clear=self.front_left_clear,
+            front_right_clear=self.front_right_clear,
+            active_obstacles=list(self.active_obstacles.values()),
         )
 
         evt = {
             'wait_sec': round(self.obstacle_wait_sec, 2),
             'side': side_name,
+            'lateral_offset_m': round(d_lat, 2),
+            'waypoints': [[round(px, 2), round(py, 2)] for (px, py) in wps],
             'is_loaded': bool(self.is_loaded),
             'start_x': round(self.robot_x, 2),
             'start_y': round(self.robot_y, 2),
+            'obstacle_x': round(obs_x, 2),
+            'obstacle_y': round(obs_y, 2),
             'timestamp': time.strftime('%H:%M:%S'),
         }
         self.pub_bypass_evt.publish(String(data=json.dumps(evt, ensure_ascii=False)))
 
         self.bypass_active = True
-        self.bypass_waypoints = [p1, p2, p3]
+        self.bypass_waypoints = list(wps)
         self.bypass_index = 0
+        self.bypass_obstacle_xy = (obs_x, obs_y)
         self.bypass_seg_start = (self.robot_x, self.robot_y)
+        self._publish_bypass_ros_path(self.bypass_waypoints)
         self.publish_warning_sound(False)
         self.obstacle_wait_sec = 0.0
         self.last_beep_wait_sec = -10.0
         self.snapshot_sent_for_stop = False
 
         self.get_logger().warn(
-            f'15 sn bekleme tamamlandı; engelin {side_name} tarafından dolaşılıyor '
+            f'15 sn bekleme tamamlandı; engelin {side_name} yan koridorundan ({d_lat:.2f} m genişlik, '
+            f'{len(wps)} güvenli ara nokta) hedef hattına bağlanılıyor '
             f'({"yüklü" if self.is_loaded else "boş"} mod).'
         )
 
@@ -931,16 +1687,18 @@ class HybridMissionNode(Node):
         if self.bypass_index >= len(self.bypass_waypoints):
             self.bypass_active = False
             self.bypass_waypoints = []
+            self.bypass_obstacle_xy = None
             self.rejoin_active_route_forward(allow_skip=True)
+            self.publish_ros_path(self.active_route)
             self.bypass_cooldown_until = time.monotonic() + 2.0
-            self.get_logger().info('Engel başarıyla aşıldı, ana rotaya yumuşak dönülüyor.')
+            self.get_logger().info('Engel geniş yan koridordan güvenle aşıldı, hedef hattına yumuşak bağlanıldı.')
             return True
 
         tx, ty = self.bypass_waypoints[self.bypass_index]
         dx = tx - self.robot_x
         dy = ty - self.robot_y
         dist = math.hypot(dx, dy)
-        if dist <= 0.10:
+        if dist <= 0.12:
             self.bypass_seg_start = (tx, ty)
             self.bypass_index += 1
             return False
@@ -952,12 +1710,14 @@ class HybridMissionNode(Node):
             target_v = 0.0
             target_w = max(-max_w_eff, min(max_w_eff, 1.8 * heading_err))
         else:
-            # Yön dolaşma hedefine bakarken yeni bir engel varsa dur
-            if self.obstacle_detected and self.min_obstacle_dist < 0.35:
+            # 0.18 m ön LiDAR emniyet sınırı ve bypass sırasında yeni engele karşı koruma
+            hard_d = float((self.latest_obstacle_info or {}).get('hard_stop_dist', self.min_obstacle_dist))
+            if (self.raw_obstacle_stop and self.min_obstacle_dist < 0.38) or hard_d <= self.hard_stop_thresh:
                 self.stop_robot()
                 return False
-            spd = 0.20 if self.is_loaded else 0.28
-            target_v = min(spd, max(0.08, 0.7 * dist))
+            base_spd = 0.22 if self.is_loaded else 0.30
+            spd = base_spd * max(0.35, self.raw_speed_scale)
+            target_v = min(spd, max(0.08, 0.75 * dist))
             target_w = max(-max_w_eff, min(max_w_eff, 1.8 * heading_err))
         self.publish_ramped_cmd(target_v, target_w)
         return False
@@ -1041,7 +1801,12 @@ class HybridMissionNode(Node):
         self.goal_yaw_error_deg = float(abs(math.degrees(heading_err)))
 
         max_w_eff = 0.52 if self.is_loaded else self.max_w
-        slow_scale = 0.48 if (self.obstacle_slow and not is_reverse_dock) else 1.0
+        if is_reverse_dock:
+            slow_scale = 1.0
+        else:
+            slow_scale = max(0.18, min(1.0, self.corridor_speed_scale))
+            if self.obstacle_slow and self.latest_obstacle_info is None:
+                slow_scale = min(slow_scale, max(0.22, self.raw_speed_scale))
 
         turn_in_place_thresh = 0.65 if dist_to_target < 0.15 else 0.25
         if abs(heading_err) > turn_in_place_thresh:
@@ -1125,6 +1890,59 @@ class HybridMissionNode(Node):
                 f'mevcut: {station}, RFID: {seen_rfid} (beklenen: {expected_rfid}).'
             )
 
+    def _evaluate_corridor_obstacle_state(self, moving_phases):
+        """Rota koridoru ve hedef arkası kontrolünü gerçek LiDAR verisiyle işletir (0.18 m emniyet korunur)."""
+        in_moving = self.phase in moving_phases
+        if not in_moving:
+            self.obstacle_detected = False
+            self.corridor_speed_scale = 1.0
+            self.current_blocking_xy = None
+            return False
+
+        # Geri yanaşmada (is_reverse_dock) ön noktalar değil, arka güvenlik duruşu geçerlidir
+        is_rev = False
+        if self.active_route and self.route_index < len(self.active_route):
+            t_name = self.active_route[self.route_index]
+            p_name = self.active_route[self.route_index - 1] if self.route_index > 0 else self.current_node
+            is_rev = (p_name, t_name) in self.reverse_dock_segments
+
+        info_fresh = (self.latest_obstacle_info is not None) and ((time.monotonic() - self.latest_obstacle_info_time) < 1.0)
+        if is_rev or not info_fresh:
+            self.obstacle_detected = bool(self.raw_obstacle_stop)
+            self.corridor_speed_scale = 1.0 if is_rev else (0.0 if self.raw_obstacle_stop else self.raw_speed_scale)
+            self.last_corridor_eval = {
+                'path_blocked': bool(self.raw_obstacle_stop and not is_rev),
+                'obstacle_behind_goal': False,
+                'hard_stop': bool(self.raw_obstacle_stop),
+                'min_route_obs_dist': self.min_obstacle_dist,
+                'blocking_point': None,
+                'speed_scale': self.corridor_speed_scale,
+            }
+            return self.obstacle_detected
+
+        info = self.latest_obstacle_info
+        stop_thresh = self.obs_resume_dist if self.obstacle_detected else self.obs_stop_dist
+        res = evaluate_route_obstacle_corridor(
+            robot_x=self.robot_x,
+            robot_y=self.robot_y,
+            robot_yaw=self.robot_yaw,
+            front_points_lidar=info.get('front_points', []),
+            route_xy_remaining=self._remaining_route_xy(),
+            corridor_half_width=self.corridor_half_width,
+            stop_dist=stop_thresh,
+            early_dist=self.early_detect_dist,
+            hard_stop_dist=float(info.get('hard_stop_dist', self.min_obstacle_dist)),
+            hard_stop_thresh=self.hard_stop_thresh,
+        )
+        self.last_corridor_eval = res
+        self.corridor_speed_scale = float(res['speed_scale'])
+        self.current_blocking_xy = res['blocking_point']
+
+        # Hard tampon emniyeti (0.18 m..0.28 m) HER ZAMAN durdurur; aksi halde yalnızca rota koridorunu kesen engelde dur
+        must_stop = bool(res['hard_stop'] or should_bypass_obstacle(res['path_blocked'], res['obstacle_behind_goal']))
+        self.obstacle_detected = must_stop
+        return must_stop
+
     # =========================================================================
     # ANA DURUM MAKİNESİ DÖNGÜSÜ (20 Hz)
     # =========================================================================
@@ -1140,15 +1958,21 @@ class HybridMissionNode(Node):
             self.state_id = RobotStatus.STATE_EMERGENCY_STOP
             self.plc_req_start_time = time.monotonic()
             self.stop_robot()
+            # Yüklü E-Stop çatal kilidi (0.00 cm düşüş) korunur
             self.update_fork_effort_control(hold_pos=self.estop_fork_hold_pos)
+            self._update_camera_and_video_lifecycle()
             return
 
         self.update_fork_effort_control()
 
         if self.manual_switch_active:
+            self._update_camera_and_video_lifecycle()
             return
 
-        # 15 sn engel kuralı, periyodik ikaz sesi, kamera bildirimi ve dolaşma
+        # Kamera ve video yaşam döngüsü: yalnızca yanaşma, yük alma, yük bırakma (ve kısa Engel Bildirimi)
+        self._update_camera_and_video_lifecycle()
+
+        # 15 sn engel kuralı, periyodik ikaz sesi, kamera bildirimi ve geniş yan koridor dolaşması
         if self.bypass_active:
             self.execute_bypass_step()
             return
@@ -1159,7 +1983,9 @@ class HybridMissionNode(Node):
             'GO_TO_DROPOFF', 'GO_TO_DOOR_RET', 'PASS_DOOR_RET',
             'GO_TO_START', 'GO_TO_CHARGER',
         )
-        if self.obstacle_detected and self.phase in moving_phases and time.monotonic() > self.bypass_cooldown_until:
+        corridor_blocked_now = self._evaluate_corridor_obstacle_state(moving_phases)
+
+        if corridor_blocked_now and self.phase in moving_phases and time.monotonic() > self.bypass_cooldown_until:
             self.plc_req_start_time = time.monotonic()
             self.stop_robot()
             self.obstacle_wait_sec += self.control_dt
@@ -1173,7 +1999,11 @@ class HybridMissionNode(Node):
                 self.publish_obstacle_camera_alert()
 
             if self.obstacle_wait_sec >= self.bypass_wait_limit:
-                self.start_obstacle_bypass()
+                if should_bypass_obstacle(
+                    self.last_corridor_eval.get('path_blocked', False),
+                    self.last_corridor_eval.get('obstacle_behind_goal', False),
+                ):
+                    self.start_obstacle_bypass()
             return
         elif self.obstacle_wait_sec > 0.0 or self.warning_sound_active:
             if self.obstacle_wait_sec > 0.2:
@@ -1603,6 +2433,8 @@ def main(args=None):
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
+        node._stop_task_video_recording()
+        node._set_front_camera_enabled(False, reason='düğüm kapanışı')
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
@@ -1610,19 +2442,3 @@ def main(args=None):
 
 if __name__ == '__main__':
     main()
-
-
-def should_bypass_obstacle(path_blocked: bool, obstacle_behind_goal: bool = False) -> bool:
-    # Hedef rotasi kapanmiyorsa veya engel hedefin gerisindeyse gereksiz dolasma acilmaz.
-    if obstacle_behind_goal:
-        return False
-    return bool(path_blocked)
-
-def compute_wide_side_bypass(obs_x: float, obs_y: float, robot_width: float = 0.75, fork_margin: float = 0.25, safety_margin: float = 0.45):
-    # Engelin hemen arkasina gecmeden yan koridordan genis emniyet payi ile sapma noktasi uretir.
-    offset = (robot_width * 0.5) + fork_margin + safety_margin
-    return (obs_x, obs_y + offset), (obs_x, obs_y - offset)
-
-def should_record_task_video(phase: str) -> bool:
-    # Yalnizca yanasma, alma ve birakma asamasinda kayit acik; bosta/seyirde kapali.
-    return phase.lower() in {"approach", "approach_pick", "pick", "approach_drop", "drop"}

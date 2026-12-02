@@ -144,12 +144,13 @@ class LiveMapBuilderNode(Node):
         self._record_trail(self.robot_x, self.robot_y, self.robot_yaw)
 
     def obstacle_cleared_cb(self, msg: String):
-        """Dinamik engel kaldırıldığında haritadaki hayalet doluluk hücrelerini (sabit duvarlara dokunmadan) temizle."""
+        """Dinamik engel kaldırıldığında yalnızca o engele ait harita hücrelerini temizle (diğer aktif engelleri ve duvarları koru)."""
         try:
             data = json.loads(msg.data)
             ox = data.get('x')
             oy = data.get('y')
-            radius = float(data.get('radius', 0.75))
+            radius = float(data.get('radius', 0.68))
+            remaining_obs = data.get('remaining_obstacles', []) or []
         except Exception:
             return
         if ox is None or oy is None:
@@ -171,6 +172,16 @@ class LiveMapBuilderNode(Node):
         is_outer_wall = (np.abs(gx_grid) > 6.72) | (np.abs(gy_grid) > 4.22)
         is_mid_wall = (np.abs(gx_grid) < 0.28) & ((gy_grid > -0.22) | (gy_grid < -1.78))
         clear_mask = in_circle & (~is_outer_wall) & (~is_mid_wall)
+
+        # Sahnede kalmaya devam eden diğer aktif engellerin hücrelerini silme
+        for rem in remaining_obs:
+            try:
+                rx = float(rem.get('x'))
+                ry = float(rem.get('y'))
+                near_rem = ((gx_grid - rx) ** 2 + (gy_grid - ry) ** 2) <= (0.38 ** 2)
+                clear_mask = clear_mask & (~near_rem)
+            except Exception:
+                continue
 
         sub_lo = self.log_odds[y_min:y_max + 1, x_min:x_max + 1]
         sub_seen = self.seen_mask[y_min:y_max + 1, x_min:x_max + 1]

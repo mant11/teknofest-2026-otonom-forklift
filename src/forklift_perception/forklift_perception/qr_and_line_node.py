@@ -14,6 +14,7 @@ from rclpy.node import Node
 from sensor_msgs.msg import Image, CameraInfo
 from nav_msgs.msg import Odometry
 from geometry_msgs.msg import Vector3, Pose
+from std_msgs.msg import Bool
 from cv_bridge import CvBridge
 from forklift_interfaces.msg import QrDetection
 
@@ -38,6 +39,7 @@ class QrAndLineNode(Node):
         self.declare_parameter('spawn_yaw', 1.57079632679)
         self.declare_parameter('hsv_lower', [85, 70, 70])
         self.declare_parameter('hsv_upper', [125, 255, 255])
+        self.declare_parameter('gate_camera_to_task_phases', True)
 
         self.qr_size_m = float(self.get_parameter('qr_size_m').value)
         self.spawn_x = float(self.get_parameter('spawn_x').value)
@@ -45,6 +47,8 @@ class QrAndLineNode(Node):
         self.spawn_yaw = float(self.get_parameter('spawn_yaw').value)
         self.hsv_lower = np.array(self.get_parameter('hsv_lower').value, dtype=np.uint8)
         self.hsv_upper = np.array(self.get_parameter('hsv_upper').value, dtype=np.uint8)
+        self.gate_camera = bool(self.get_parameter('gate_camera_to_task_phases').value)
+        self.camera_task_active = not self.gate_camera
 
         # Şekil-1'deki 9 adet QR Kodun Fabrika (World/Map) Koordinatları
         self.qr_landmarks = {
@@ -78,8 +82,12 @@ class QrAndLineNode(Node):
 
         self.sub_cam_info = self.create_subscription(
             CameraInfo, '/bottom_camera/camera_info', self.camera_info_cb, 10)
-        self.sub_img = self.create_subscription(
-            Image, '/bottom_camera/image_raw', self.image_cb, 10)
+        self.sub_img = None
+        if not self.gate_camera:
+            self.sub_img = self.create_subscription(
+                Image, '/bottom_camera/image_raw', self.image_cb, 10)
+        self.sub_cam_gate = self.create_subscription(
+            Bool, '/camera/task_active', self.camera_gate_cb, 10)
         self.sub_loc_odom = self.create_subscription(
             Odometry, '/localization/odom', self.loc_odom_cb, 20)
         self.sub_odom = self.create_subscription(
@@ -90,7 +98,28 @@ class QrAndLineNode(Node):
         self.pub_debug = self.create_publisher(Image, '/perception/debug_image', 5)
 
         self.timer_fiducial = self.create_timer(0.05, self.spatial_qr_check_cb)
-        self.get_logger().info('QR Kod Okuma (solvePnP 3B Pozisyon) ve 1.5m Renkli Şerit Takip Düğümü Hazır.')
+        self.get_logger().info(
+            f'QR Kod Okuma (solvePnP 3B Pozisyon) ve 1.5m Renkli Şerit Takip Düğümü Hazır '
+            f'(alt kamera yalnızca yanaşma/alma/bırakma aşamalarında açık: {self.gate_camera}).'
+        )
+
+    def camera_gate_cb(self, msg: Bool):
+        if not self.gate_camera:
+            return
+        want_active = bool(msg.data)
+        if want_active and not self.camera_task_active:
+            self.camera_task_active = True
+            if self.sub_img is None:
+                self.sub_img = self.create_subscription(
+                    Image, '/bottom_camera/image_raw', self.image_cb, 10)
+            self.get_logger().info('Alt kamera yanaşma/alma/bırakma aşaması için açıldı.')
+        elif (not want_active) and self.camera_task_active:
+            self.camera_task_active = False
+            if self.sub_img is not None:
+                self.destroy_subscription(self.sub_img)
+                self.sub_img = None
+            self.pub_line.publish(Vector3())
+            self.get_logger().info('Alt kamera işlem tamamlandığı için kapatıldı.')
 
     def camera_info_cb(self, msg: CameraInfo):
         if len(msg.k) == 9 and msg.k[0] > 0:

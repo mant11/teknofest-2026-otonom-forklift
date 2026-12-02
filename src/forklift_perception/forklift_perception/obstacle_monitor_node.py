@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-2B LiDAR Yön Duyarlı Engel Algılama, Yavaşlama ve Yan Boşluk Düğümü
+2B LiDAR Yön Duyarlı Erken Engel Algılama, Kademeli Yavaşlama ve Yan Koridor Düğümü
 
-- Ön tampondan itibaren 0.18 m koruma sınırı ile kör bölge bırakmaz.
-- slow_distance_m (1.20 m) içinde yavaşlama (/safety/obstacle_slow),
-  stop_distance_m (0.55 m) içinde güvenli duruş (/safety/obstacle_stop) üretir.
-- Sol/sağ yan koridor boşluklarını /safety/side_clearances üzerinden yayınlayarak
-  15 sn sonrası engelin etrafından güvenli dolaşma yönünün seçilmesini sağlar.
+- Ön tampondan itibaren 0.18 m koruma sınırı ile kör bölge bırakmaz (emniyet duruşu korunur).
+- early_detect_distance_m (2.60 m) mesafesinden itibaren engeli erken algılayıp
+  kademeli hız katsayısı (/safety/speed_scale) ve yavaşlama (/safety/obstacle_slow) üretir.
+- Koridor projeksiyonu (|y| <= corridor_half_width_m) ve ön tarama noktalarını
+  /safety/obstacle_info üzerinden yayınlayarak rota/hedef koridoru kesmeyen veya
+  hedefin arkasındaki engellerde gereksiz bypass açılmasını önler.
+- Sol/sağ ve ön-yan koridor boşluklarını /safety/side_clearances ve /safety/obstacle_info
+  üzerinden yayınlayarak geniş yan koridordan güvenli ara noktalarla dolaşmayı destekler.
 """
 
+import json
 import math
 import time
 import rclpy
@@ -21,24 +25,56 @@ from std_msgs.msg import Bool, Float32, String
 from forklift_interfaces.msg import RobotStatus
 
 
+def compute_graduated_speed_scale(dist_m: float, stop_dist_m: float, early_dist_m: float) -> float:
+    """Engel mesafesine göre 2.60 m -> stop_dist aralığında 3 kademeli yumuşak hız katsayısı."""
+    if not math.isfinite(dist_m) or dist_m >= early_dist_m:
+        return 1.0
+    if dist_m <= stop_dist_m:
+        return 0.0
+
+    span = max(0.20, early_dist_m - stop_dist_m)
+    # 3 kademeli mesafe kırılımı (erken fark ediş -> yaklaşma -> hassas duruşa hazırlık)
+    mid_far = stop_dist_m + 0.62 * span   # ~1.82 m
+    mid_near = stop_dist_m + 0.28 * span  # ~1.12 m
+
+    if dist_m >= mid_far:
+        ratio = (dist_m - mid_far) / max(1e-3, early_dist_m - mid_far)
+        return 0.72 + 0.28 * ratio
+    if dist_m >= mid_near:
+        ratio = (dist_m - mid_near) / max(1e-3, mid_far - mid_near)
+        return 0.42 + 0.30 * ratio
+    ratio = (dist_m - stop_dist_m) / max(1e-3, mid_near - stop_dist_m)
+    return 0.18 + 0.24 * ratio
+
+
 class ObstacleMonitorNode(Node):
     def __init__(self):
         super().__init__('obstacle_monitor_node')
 
+        self.declare_parameter('early_detect_distance_m', 2.60)
         self.declare_parameter('stop_distance_m', 0.55)
-        self.declare_parameter('resume_distance_m', 0.65)
-        self.declare_parameter('slow_distance_m', 1.20)
+        self.declare_parameter('resume_distance_m', 0.68)
+        self.declare_parameter('slow_distance_m', 2.60)
+        self.declare_parameter('corridor_half_width_m', 0.46)
+        self.declare_parameter('hard_stop_distance_m', 0.28)
         self.declare_parameter('front_half_angle_deg', 28.0)
         self.declare_parameter('rear_half_angle_deg', 25.0)
         self.declare_parameter('min_valid_range_m', 0.18)
         self.declare_parameter('rear_mask_range_m', 1.15)
         self.declare_parameter('scan_timeout_sec', 3.0)
 
+        self.early_detect_distance_m = float(self.get_parameter('early_detect_distance_m').value)
         self.stop_distance_m = float(self.get_parameter('stop_distance_m').value)
         self.resume_distance_m = float(self.get_parameter('resume_distance_m').value)
-        self.slow_distance_m = float(self.get_parameter('slow_distance_m').value)
+        self.slow_distance_m = max(
+            float(self.get_parameter('slow_distance_m').value),
+            self.early_detect_distance_m,
+        )
+        self.corridor_half_width_m = float(self.get_parameter('corridor_half_width_m').value)
+        self.hard_stop_distance_m = max(0.20, float(self.get_parameter('hard_stop_distance_m').value))
         self.front_half_rad = math.radians(float(self.get_parameter('front_half_angle_deg').value))
         self.rear_half_rad = math.radians(float(self.get_parameter('rear_half_angle_deg').value))
+        # 0.18 m ön LiDAR emniyet sınırı korunur
         self.min_valid_range_m = float(self.get_parameter('min_valid_range_m').value)
         self.rear_mask_range_m = float(self.get_parameter('rear_mask_range_m').value)
         self.scan_timeout_sec = float(self.get_parameter('scan_timeout_sec').value)
@@ -60,14 +96,17 @@ class ObstacleMonitorNode(Node):
 
         self.pub_stop = self.create_publisher(Bool, '/safety/obstacle_stop', 10)
         self.pub_slow = self.create_publisher(Bool, '/safety/obstacle_slow', 10)
+        self.pub_speed_scale = self.create_publisher(Float32, '/safety/speed_scale', 10)
         self.pub_dist = self.create_publisher(Float32, '/safety/min_obstacle_distance', 10)
         self.pub_sides = self.create_publisher(Vector3, '/safety/side_clearances', 10)
+        self.pub_info = self.create_publisher(String, '/safety/obstacle_info', 10)
 
         self.watchdog_timer = self.create_timer(0.25, self.watchdog_cb)
 
         self.get_logger().info(
-            f'LiDAR engel izleme hazır (yavaşlama: {self.slow_distance_m:.2f} m, '
-            f'durma: {self.stop_distance_m:.2f} m, min menzil: {self.min_valid_range_m:.2f} m).'
+            f'LiDAR erken engel izleme hazır (erken algılama/yavaşlama: {self.slow_distance_m:.2f} m, '
+            f'durma: {self.stop_distance_m:.2f} m, tampon emniyet: {self.hard_stop_distance_m:.2f} m, '
+            f'min menzil: {self.min_valid_range_m:.2f} m).'
         )
 
     def cmd_cb(self, msg: Twist):
@@ -76,14 +115,26 @@ class ObstacleMonitorNode(Node):
     def status_cb(self, msg: RobotStatus):
         self.is_loaded = bool(msg.is_loaded)
 
-    def obstacle_cleared_cb(self, _msg: String):
-        """Test engeli kaldırıldığında anında engel/yavaşlama bayrağını sıfırla (sonraki LiDAR taraması 0.18m korumasını sürdürür)."""
-        if self.obstacle_active or self.slow_active:
+    def obstacle_cleared_cb(self, msg: String):
+        """Kaldırılan tekil engel sonrasında başka engel kalmadıysa bayrakları sıfırla (sonraki LiDAR 0.18m korumasını sürdürür)."""
+        remaining_count = 0
+        try:
+            payload = json.loads(msg.data)
+            remaining_count = int(payload.get('remaining_active_count', 0))
+        except Exception:
+            remaining_count = 0
+
+        if remaining_count <= 0 and (self.obstacle_active or self.slow_active):
             self.obstacle_active = False
             self.slow_active = False
             self.pub_stop.publish(Bool(data=False))
             self.pub_slow.publish(Bool(data=False))
+            self.pub_speed_scale.publish(Float32(data=1.0))
             self.get_logger().info('Engel temizleme sinyali alındı; engel bayrağı sıfırlandı.')
+        elif remaining_count > 0:
+            self.get_logger().info(
+                f'Tekil engel temizlendi; sahnede {remaining_count} aktif engel kaldığı için LiDAR doğrulaması sürüyor.'
+            )
 
     def watchdog_cb(self):
         if (time.monotonic() - self.last_scan_time) > self.scan_timeout_sec:
@@ -91,25 +142,44 @@ class ObstacleMonitorNode(Node):
                 self.get_logger().error('LiDAR verisi kesildi, güvenli duruş devreye alındı.')
                 self.obstacle_active = True
             self.pub_stop.publish(Bool(data=True))
+            self.pub_speed_scale.publish(Float32(data=0.0))
 
     def scan_cb(self, msg: LaserScan):
         self.scan_received = True
         self.last_scan_time = time.monotonic()
 
         min_active_dist = float('inf')
+        min_corridor_dist = float('inf')
+        min_hard_dist = float('inf')
         min_front_dist = float('inf')
         min_left_dist = float('inf')
         min_right_dist = float('inf')
+        min_front_left_dist = float('inf')
+        min_front_right_dist = float('inf')
+
+        closest_lx = 15.0
+        closest_ly = 0.0
+        closest_range = 15.0
+        closest_angle = 0.0
+
         checking_reverse = (self.current_vx < -0.02) and (not self.is_loaded)
 
-        left_min_rad = math.radians(35.0)
-        left_max_rad = math.radians(105.0)
+        left_min_rad = math.radians(38.0)
+        left_max_rad = math.radians(110.0)
+        hard_half_rad = math.radians(38.0)
+        front_pt_limit = self.slow_distance_m + 0.55
+
+        n_ranges = len(msg.ranges)
+        pt_stride = 3 if n_ranges >= 360 else 1
+        front_points = []
 
         for i, r in enumerate(msg.ranges):
             if not math.isfinite(r) or r < self.min_valid_range_m or r > msg.range_max:
                 continue
 
             angle = msg.angle_min + i * msg.angle_increment
+            lx = r * math.cos(angle)
+            ly = r * math.sin(angle)
 
             if abs(angle) <= self.front_half_rad and r < min_front_dist:
                 min_front_dist = r
@@ -119,9 +189,31 @@ class ObstacleMonitorNode(Node):
             elif -left_max_rad <= angle <= -left_min_rad and r < min_right_dist:
                 min_right_dist = r
 
+            # Ön-sol ve ön-sağ geniş yan koridor boşluk taraması (bypass yön seçimi için)
+            if 0.05 <= lx <= 2.40:
+                if 0.55 <= ly <= 1.90 and r < min_front_left_dist:
+                    min_front_left_dist = r
+                elif -1.90 <= ly <= -0.55 and r < min_front_right_dist:
+                    min_front_right_dist = r
+
             if not checking_reverse:
-                if abs(angle) <= self.front_half_rad and r < min_active_dist:
-                    min_active_dist = r
+                # 1) 0.18 m .. hard_stop_distance_m ön tampon emniyet zonu (her zaman aktif)
+                if lx >= 0.0 and (abs(angle) <= hard_half_rad or abs(ly) <= 0.42):
+                    if r < min_hard_dist:
+                        min_hard_dist = r
+
+                # 2) Robot genişliğine uyumlu ileri koridor projeksiyonu (|ly| <= corridor_half_width_m)
+                if lx >= 0.0 and abs(ly) <= self.corridor_half_width_m:
+                    if r < min_corridor_dist:
+                        min_corridor_dist = r
+                        closest_lx = lx
+                        closest_ly = ly
+                        closest_range = r
+                        closest_angle = angle
+
+                # 3) Rota koridoru ve hedef arkası kontrolü için ön tarama noktaları
+                if (i % pt_stride == 0) and lx >= -0.05 and r <= front_pt_limit and abs(ly) <= 1.85:
+                    front_points.append([round(lx, 3), round(ly, 3)])
             else:
                 angle_from_rear = abs(math.atan2(math.sin(angle - math.pi), math.cos(angle - math.pi)))
                 if angle_from_rear <= self.rear_half_rad and r > self.rear_mask_range_m:
@@ -129,21 +221,30 @@ class ObstacleMonitorNode(Node):
                     if eff_dist < min_active_dist:
                         min_active_dist = eff_dist
 
-        if not self.obstacle_active and min_active_dist <= self.stop_distance_m:
+        if not checking_reverse:
+            min_active_dist = min(min_corridor_dist, min_hard_dist)
+
+        hard_stop = (not checking_reverse) and (min_hard_dist <= self.hard_stop_distance_m)
+
+        if not self.obstacle_active and (min_active_dist <= self.stop_distance_m or hard_stop):
             self.obstacle_active = True
             self.get_logger().warn(
-                f'Yol üzerinde engel algılandı ({min_active_dist:.2f} m), araç durduruldu.'
+                f'Koridor/ön emniyet bölgesinde engel algılandı ({min_active_dist:.2f} m), duruş sinyali verildi.'
             )
-        elif self.obstacle_active and min_active_dist >= self.resume_distance_m:
+        elif self.obstacle_active and (min_active_dist >= self.resume_distance_m) and (not hard_stop):
             self.obstacle_active = False
             self.get_logger().info(
-                f'Engel önünden açıldı ({min_active_dist:.2f} m), sürüşe devam ediliyor.'
+                f'Engel önünden açıldı ({min_active_dist:.2f} m), sürüşe devam izni verildi.'
             )
 
+        speed_scale = 0.0 if self.obstacle_active else compute_graduated_speed_scale(
+            min_active_dist, self.stop_distance_m, self.slow_distance_m
+        )
         self.slow_active = (not self.obstacle_active) and (min_active_dist <= self.slow_distance_m)
 
         self.pub_stop.publish(Bool(data=self.obstacle_active))
         self.pub_slow.publish(Bool(data=self.slow_active))
+        self.pub_speed_scale.publish(Float32(data=float(speed_scale)))
         self.pub_dist.publish(Float32(data=float(min_active_dist if math.isfinite(min_active_dist) else 15.0)))
 
         sides = Vector3()
@@ -151,6 +252,27 @@ class ObstacleMonitorNode(Node):
         sides.y = float(min_right_dist if math.isfinite(min_right_dist) else 15.0)
         sides.z = float(min_front_dist if math.isfinite(min_front_dist) else 15.0)
         self.pub_sides.publish(sides)
+
+        info = {
+            'checking_reverse': checking_reverse,
+            'min_active_dist': round(min_active_dist, 3) if math.isfinite(min_active_dist) else 15.0,
+            'min_corridor_dist': round(min_corridor_dist, 3) if math.isfinite(min_corridor_dist) else 15.0,
+            'hard_stop_dist': round(min_hard_dist, 3) if math.isfinite(min_hard_dist) else 15.0,
+            'hard_stop': bool(hard_stop),
+            'corridor_stop': bool(self.obstacle_active),
+            'speed_scale': round(float(speed_scale), 3),
+            'closest_lidar_x': round(closest_lx, 3),
+            'closest_lidar_y': round(closest_ly, 3),
+            'closest_range': round(closest_range, 3),
+            'closest_angle': round(closest_angle, 4),
+            'left_clear': round(sides.x, 3),
+            'right_clear': round(sides.y, 3),
+            'front_left_clear': round(min_front_left_dist, 3) if math.isfinite(min_front_left_dist) else 15.0,
+            'front_right_clear': round(min_front_right_dist, 3) if math.isfinite(min_front_right_dist) else 15.0,
+            'front_clear': round(sides.z, 3),
+            'front_points': front_points,
+        }
+        self.pub_info.publish(String(data=json.dumps(info, separators=(',', ':'))))
 
 
 def main(args=None):
@@ -168,6 +290,3 @@ def main(args=None):
 
 if __name__ == '__main__':
     main()
-
-# Erken algilama penceresi (2.6 m) ve 0.18 m emniyet durusu aktif
-EARLY_DETECT_RANGE_M = 2.6

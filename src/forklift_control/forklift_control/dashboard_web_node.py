@@ -334,9 +334,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <div class="btn-row">
           <input class="txt" type="text" id="rfidInput" value="RFID-TEST-01" placeholder="Etiket ID">
           <button class="magenta" onclick="sendRfidTest()">RFID Oku</button>
-          <button onclick="sendObsTest('spawn')">Öne Engel Koy</button>
-          <button onclick="sendObsTest('remove')">Engeli Kaldır</button>
+          <button onclick="sendObsTest('spawn')">Öne Engel Ekle</button>
+          <button onclick="sendObsTest('remove')">Son Engeli Kaldır</button>
         </div>
+        <div id="activeObsList" class="btn-row" style="font-size:11px;color:#94a3b8">Aktif test engeli yok.</div>
         <div class="scroll-sm">
           <table class="tbl">
             <thead>
@@ -477,8 +478,14 @@ function drawArenaOverlay(w, h) {
   rect(-3.6, 1.75, 0.08, 1.50, 'rgba(56,189,248,0.55)', null, '');
   rect(-3.6, 3.28, 0.75, 0.75, 'rgba(59,130,246,0.22)', 'rgba(96,165,250,0.8)', 'B');
 
+  rect(-2.0, 1.75, 0.08, 1.50, 'rgba(56,189,248,0.55)', null, '');
+  rect(-2.0, 3.28, 0.75, 0.75, 'rgba(59,130,246,0.22)', 'rgba(96,165,250,0.8)', 'A3');
+
   rect(4.45, 2.2, 1.50, 0.08, 'rgba(56,189,248,0.55)', null, '');
   rect(5.95, 2.2, 0.75, 0.75, 'rgba(34,197,94,0.20)', 'rgba(74,222,128,0.8)', 'C');
+
+  rect(4.45, -1.0, 1.50, 0.08, 'rgba(56,189,248,0.55)', null, '');
+  rect(5.95, -1.0, 0.75, 0.75, 'rgba(34,197,94,0.20)', 'rgba(74,222,128,0.8)', 'B2');
 
   rect(4.45, -3.2, 1.50, 0.08, 'rgba(56,189,248,0.55)', null, '');
   rect(5.95, -3.2, 0.75, 0.75, 'rgba(34,197,94,0.20)', 'rgba(74,222,128,0.8)', 'D');
@@ -541,15 +548,15 @@ function renderCanvas() {
     });
   }
 
-  // Yalnızca aktif (kaldırılmamış) engel pinlerini haritada göster
+  // Tüm aktif (kaldırılmamış) engelleri kimlik bazında haritada göster
   const drawnObs = [];
-  if (stateData.active_obstacle && stateData.active_obstacle.active &&
-      stateData.active_obstacle.x !== null && stateData.active_obstacle.y !== null) {
-    drawnObs.push({ x: stateData.active_obstacle.x, y: stateData.active_obstacle.y, label: 'AKTİF ENGEL' });
-  }
+  (stateData.active_obstacles || []).forEach(ob => {
+    if (!ob.active || ob.x === null || ob.y === null) return;
+    drawnObs.push({ x: ob.x, y: ob.y, label: `ENGEL ${ob.id}` });
+  });
   (stateData.obstacle_alerts || []).forEach(al => {
     if (al.cleared || al.active === false) return;
-    if (drawnObs.some(o => Math.hypot(o.x - al.x, o.y - al.y) < 0.65)) return;
+    if (drawnObs.some(o => Math.hypot(o.x - al.x, o.y - al.y) < 0.55)) return;
     drawnObs.push({ x: al.x, y: al.y, label: `ENGEL #${al.alert_id}` });
   });
   drawnObs.forEach(al => {
@@ -727,6 +734,17 @@ function updateUI(d) {
     }
   }
 
+  // Aktif çoklu engel listesi (her biri tekil olarak kaldırılabilir)
+  const actObs = (d.active_obstacles || []).filter(o => o.active);
+  const actObsEl = document.getElementById('activeObsList');
+  if (actObs.length === 0) {
+    actObsEl.innerHTML = '<span style="color:#64748b">Aktif test engeli yok.</span>';
+  } else {
+    actObsEl.innerHTML = actObs.map(o =>
+      `<button class="warn" style="padding:3px 7px;font-size:10.5px" onclick="sendObsTest('remove','${o.id}')">${o.id} (${o.x.toFixed(2)}, ${o.y.toFixed(2)}) ×</button>`
+    ).join('');
+  }
+
   // RFID tablosu
   const tags = d.rfid_tags || [];
   document.getElementById('rfidCount').textContent = `${tags.length} etiket`;
@@ -777,10 +795,12 @@ async function sendRfidTest(forcedId) {
   pollState();
 }
 
-async function sendObsTest(action) {
+async function sendObsTest(action, obstacleId) {
+  const payload = { action };
+  if (obstacleId) payload.obstacle_id = obstacleId;
   await fetch('/api/obstacle_test', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action })
+    body: JSON.stringify(payload)
   });
   await pollState();
   await pollMap();
@@ -860,7 +880,8 @@ class DashboardWebNode(Node):
         self.scan_pts = []
         self.rfid_tags = []
         self.obstacle_alerts = []
-        self.active_test_obstacle = {'active': False, 'x': None, 'y': None, 'name': 'panel_test_obstacle'}
+        self.obstacle_seq = 0
+        self.active_obstacles = []  # [{'id', 'model_name', 'x', 'y', 'active', 'created_at'}, ...]
         self.warning_sound = {'active': False}
         self.penalties = {'total_penalty_points': 0, 'counts': {}, 'events': []}
         self.electrical = {'voltage_v': 52.0, 'current_a': 2.4, 'power_w': 125.0, 'battery_pct': 100.0}
@@ -897,6 +918,8 @@ class DashboardWebNode(Node):
         self.pub_manual_vel = self.create_publisher(Twist, '/gui/manual_cmd_vel', 10)
         self.pub_fork_target = self.create_publisher(Float32, '/gui/fork_target_height', 10)
         self.pub_obs_cleared = self.create_publisher(String, '/safety/obstacle_cleared', 10)
+        self.pub_active_obstacles = self.create_publisher(String, '/safety/active_obstacles', latched_qos)
+        self._publish_active_obstacles()
 
         self.httpd = None
         self.http_thread = threading.Thread(target=self._run_http_server, daemon=True)
@@ -1011,22 +1034,28 @@ class DashboardWebNode(Node):
         except Exception:
             pass
 
+    def _publish_active_obstacles(self):
+        with self.lock:
+            payload = {'obstacles': [dict(o) for o in self.active_obstacles if o.get('active', True)]}
+        self.pub_active_obstacles.publish(String(data=json.dumps(payload, ensure_ascii=False)))
+
     def obs_alert_cb(self, msg: String):
         try:
             al = json.loads(msg.data)
             al['active'] = True
             al['cleared'] = False
             with self.lock:
+                # Eşleşen aktif engel kimliği varsa ilişkilendir
+                ax = al.get('x')
+                ay = al.get('y')
+                if ax is not None and ay is not None:
+                    for ob in self.active_obstacles:
+                        if ob.get('active') and math.hypot(ob['x'] - float(ax), ob['y'] - float(ay)) < 0.75:
+                            al['obstacle_id'] = ob['id']
+                            break
                 self.obstacle_alerts.append(al)
                 if len(self.obstacle_alerts) > 15:
                     self.obstacle_alerts = self.obstacle_alerts[-15:]
-                if not self.active_test_obstacle.get('active'):
-                    self.active_test_obstacle = {
-                        'active': True,
-                        'x': al.get('x'),
-                        'y': al.get('y'),
-                        'name': 'detected_obstacle',
-                    }
         except Exception:
             pass
 
@@ -1093,7 +1122,12 @@ class DashboardWebNode(Node):
                 'scan_pts': list(self.scan_pts),
                 'rfid_tags': list(self.rfid_tags),
                 'obstacle_alerts': list(self.obstacle_alerts),
-                'active_obstacle': dict(self.active_test_obstacle),
+                'active_obstacles': [dict(o) for o in self.active_obstacles if o.get('active', True)],
+                'active_obstacle': (
+                    dict(self.active_obstacles[-1])
+                    if self.active_obstacles
+                    else {'active': False, 'x': None, 'y': None, 'id': '', 'model_name': ''}
+                ),
                 'warning_sound': dict(self.warning_sound),
                 'penalties': dict(self.penalties),
                 'electrical': dict(self.electrical),
@@ -1169,21 +1203,34 @@ class DashboardWebNode(Node):
     def handle_obstacle_test(self, data: dict) -> dict:
         action = str(data.get('action', '')).strip()
         if action == 'spawn':
-            # Önce eski test engelini kaldır ki sahnede kopya/artık model kalmasın
-            self._remove_gazebo_model('panel_test_obstacle')
-            try:
-                dist = float(data.get('distance', 1.25))
-            except Exception:
-                dist = 1.25
-            dist = max(0.75, min(2.50, dist))
-
+            # Mevcut aktif engeller ASLA silinmez/üzerine yazılmaz; her yeni engel benzersiz kimlikle eklenir
             with self.lock:
                 rx, ry, ryaw = self.pose_x, self.pose_y, self.pose_yaw
-            ox = max(-6.45, min(6.45, rx + dist * math.cos(ryaw)))
-            oy = max(-4.05, min(4.05, ry + dist * math.sin(ryaw)))
+                existing_pts = [(o['x'], o['y']) for o in self.active_obstacles if o.get('active', True)]
+
+            if 'x' in data and 'y' in data:
+                ox = max(-6.45, min(6.45, float(data['x'])))
+                oy = max(-4.05, min(4.05, float(data['y'])))
+            else:
+                try:
+                    dist = float(data.get('distance', 1.45))
+                except Exception:
+                    dist = 1.45
+                dist = max(0.75, min(2.60, dist))
+                ox = max(-6.45, min(6.45, rx + dist * math.cos(ryaw)))
+                oy = max(-4.05, min(4.05, ry + dist * math.sin(ryaw)))
+                # Aynı koordinatta çakışma olmaması için gerekirse küçük bir ofset uygula
+                if any(math.hypot(ox - ex, oy - ey) < 0.45 for (ex, ey) in existing_pts):
+                    ox = max(-6.45, min(6.45, rx + min(2.60, dist + 0.55) * math.cos(ryaw)))
+                    oy = max(-4.05, min(4.05, ry + min(2.60, dist + 0.55) * math.sin(ryaw)))
+
+            with self.lock:
+                self.obstacle_seq += 1
+                obs_id = f'obs_{self.obstacle_seq}'
+                model_name = f'panel_obstacle_{self.obstacle_seq}'
 
             sdf = (
-                '<sdf version="1.8"><model name="panel_test_obstacle"><static>true</static>'
+                f'<sdf version="1.8"><model name="{model_name}"><static>true</static>'
                 f'<pose>{ox:.3f} {oy:.3f} 0.40 0 0 0</pose>'
                 '<link name="link"><collision name="c"><geometry><box><size>0.28 0.45 0.80</size></box></geometry></collision>'
                 '<visual name="v"><geometry><box><size>0.28 0.45 0.80</size></box></geometry>'
@@ -1196,69 +1243,109 @@ class DashboardWebNode(Node):
                 f"sdf: '{sdf}'",
                 timeout_s=3.0,
             )
+            entry = {
+                'id': obs_id,
+                'model_name': model_name,
+                'x': round(ox, 2),
+                'y': round(oy, 2),
+                'active': True,
+                'created_at': time.strftime('%H:%M:%S'),
+            }
             if ok:
                 with self.lock:
-                    self.active_test_obstacle = {
-                        'active': True,
-                        'x': round(ox, 2),
-                        'y': round(oy, 2),
-                        'name': 'panel_test_obstacle',
-                    }
-                self.get_logger().info(f'Test engeli sahneye bırakıldı: ({ox:.2f}, {oy:.2f}) m.')
-            return {'ok': ok, 'action': 'spawn', 'x': round(ox, 2), 'y': round(oy, 2)}
+                    self.active_obstacles.append(entry)
+                    total_active = len(self.active_obstacles)
+                self._publish_active_obstacles()
+                self.get_logger().info(
+                    f'Yeni engel eklendi ({obs_id} / {model_name}): ({ox:.2f}, {oy:.2f}) m '
+                    f'[toplam aktif engel: {total_active}].'
+                )
+            return {
+                'ok': ok,
+                'action': 'spawn',
+                'obstacle_id': obs_id,
+                'model_name': model_name,
+                'x': round(ox, 2),
+                'y': round(oy, 2),
+                'active_count': len(self.active_obstacles),
+            }
 
         elif action == 'remove':
+            req_id = str(data.get('obstacle_id') or data.get('id') or data.get('model_name') or '').strip()
+            target = None
             with self.lock:
-                ox = self.active_test_obstacle.get('x')
-                oy = self.active_test_obstacle.get('y')
-                if ox is None or oy is None:
-                    for al in reversed(self.obstacle_alerts):
-                        if not al.get('cleared'):
-                            ox, oy = al.get('x'), al.get('y')
+                if req_id:
+                    for o in self.active_obstacles:
+                        if o.get('id') == req_id or o.get('model_name') == req_id:
+                            target = dict(o)
                             break
+                elif self.active_obstacles:
+                    # Kimlik verilmediyse yalnızca en son eklenen tekil engeli kaldır (diğerlerine dokunma)
+                    target = dict(self.active_obstacles[-1])
 
-            removed_main = self._remove_gazebo_model('panel_test_obstacle')
-            self._remove_gazebo_model('test_obstacle_box')
+            if target is None:
+                return {'ok': False, 'action': 'remove', 'message': 'Kaldırılacak aktif engel bulunamadı.'}
 
+            removed_main = self._remove_gazebo_model(target['model_name'])
+            ox, oy = target['x'], target['y']
             now_str = time.strftime('%H:%M:%S')
-            with self.lock:
-                self.active_test_obstacle = {
-                    'active': False,
-                    'x': None,
-                    'y': None,
-                    'name': 'panel_test_obstacle',
-                }
-                self.warning_sound = {
-                    'active': False,
-                    'type': 'CLEAR',
-                    'elapsed_sec': 0.0,
-                    'wait_limit_sec': 15.0,
-                    'remaining_sec': 15.0,
-                    'is_loaded': bool(self.status.is_loaded),
-                    'freq_hz': 880,
-                    'timestamp': now_str,
-                }
-                self.status.obstacle_detected = False
-                if self.min_obs_dist < 1.5:
-                    self.min_obs_dist = 3.0
-                # Geçmiş engel bildirimleri korunur, aktif harita işaretleri temizlenir
-                for al in self.obstacle_alerts:
-                    al['active'] = False
-                    al['cleared'] = True
 
+            with self.lock:
+                self.active_obstacles = [
+                    o for o in self.active_obstacles if o.get('id') != target['id']
+                ]
+                remaining_obs = [dict(o) for o in self.active_obstacles if o.get('active', True)]
+                # Yalnızca kaldırılan ilgili engele ait bildirimleri temizlendi olarak işaretle
+                for al in self.obstacle_alerts:
+                    same_id = (al.get('obstacle_id') == target['id'])
+                    near_xy = (
+                        al.get('x') is not None and al.get('y') is not None
+                        and math.hypot(float(al['x']) - float(ox), float(al['y']) - float(oy)) <= 0.75
+                    )
+                    if same_id or near_xy:
+                        al['active'] = False
+                        al['cleared'] = True
+
+                if len(remaining_obs) == 0:
+                    self.warning_sound = {
+                        'active': False,
+                        'type': 'CLEAR',
+                        'elapsed_sec': 0.0,
+                        'wait_limit_sec': 15.0,
+                        'remaining_sec': 15.0,
+                        'is_loaded': bool(self.status.is_loaded),
+                        'freq_hz': 880,
+                        'timestamp': now_str,
+                    }
+                    self.status.obstacle_detected = False
+                    if self.min_obs_dist < 1.5:
+                        self.min_obs_dist = 3.0
+
+            self._publish_active_obstacles()
             clear_payload = {
                 'cleared': True,
+                'obstacle_id': target['id'],
+                'model_name': target['model_name'],
                 'x': ox,
                 'y': oy,
-                'radius': 0.75,
+                'radius': 0.68,
+                'remaining_active_count': len(remaining_obs),
+                'remaining_obstacles': remaining_obs,
                 'source': 'panel_remove',
                 'timestamp': now_str,
             }
             self.pub_obs_cleared.publish(String(data=json.dumps(clear_payload, ensure_ascii=False)))
             self.get_logger().info(
-                f'Test engeli sahneden ve panelden temizlendi (silindi={removed_main}, konum=({ox}, {oy})).'
+                f'Yalnızca {target["id"]} ({target["model_name"]}) engeli kaldırıldı '
+                f'(silindi={removed_main}, konum=({ox}, {oy}), kalan aktif engel={len(remaining_obs)}).'
             )
-            return {'ok': True, 'action': 'remove', 'removed': removed_main, 'active_obstacle': False}
+            return {
+                'ok': True,
+                'action': 'remove',
+                'obstacle_id': target['id'],
+                'removed': removed_main,
+                'remaining_active_count': len(remaining_obs),
+            }
 
         return {'ok': False, 'action': action}
 
@@ -1348,6 +1435,3 @@ def main(args=None):
 
 if __name__ == '__main__':
     main()
-
-# Yanaşma/alma/bırakma video kayitlari yalnizca Engel Bildirimi kaydinda tutulur; diger panellerde ayri video paketi gosterilmez.
-SHOW_VIDEO_PACKAGE_OUTSIDE_ALERTS = False

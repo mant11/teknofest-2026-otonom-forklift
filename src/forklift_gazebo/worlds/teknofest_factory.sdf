@@ -130,7 +130,7 @@
           <material><ambient>0.1 0.8 0.2 1</ambient><diffuse>0.1 0.8 0.2 1</diffuse></material>
         </visual>
 
-        <!-- İstasyon A ve B İşaretli Platform Alanları -->
+        <!-- İstasyon A, B ve A3 (3. Kutu / pallet_A3) İşaretli Platform Alanları -->
         <visual name="zone_A_vis">
           <pose>-5.2 3.28 0.002 0 0 0</pose>
           <geometry><box><size>0.75 0.75 0.002</size></box></geometry>
@@ -138,6 +138,11 @@
         </visual>
         <visual name="zone_B_vis">
           <pose>-3.6 3.28 0.002 0 0 0</pose>
+          <geometry><box><size>0.75 0.75 0.002</size></box></geometry>
+          <material><ambient>0.2 0.5 0.9 1</ambient><diffuse>0.2 0.5 0.9 1</diffuse></material>
+        </visual>
+        <visual name="zone_A3_vis">
+          <pose>-2.0 3.28 0.002 0 0 0</pose>
           <geometry><box><size>0.75 0.75 0.002</size></box></geometry>
           <material><ambient>0.2 0.5 0.9 1</ambient><diffuse>0.2 0.5 0.9 1</diffuse></material>
         </visual>
@@ -276,7 +281,7 @@
     <!-- 75 KG (50 KG YÜK + 25 KG PLATFORM) PALET MODELLERİ                  -->
     <!-- pallet_START: Başlangıç yükleme alanı (-5.20, -3.65) -> İstasyon C  -->
     <!-- pallet_B:     İstasyon B yükleme alanı (-3.60, 3.28) -> İstasyon D  -->
-    <!-- pallet_A3:    Yedek istasyon (-2.00, 3.28)                          -->
+    <!-- pallet_A3:    İstasyon A3 3. kutu yükleme alanı (-2.00, 3.28) -> İstasyon B2 (5.95, -1.00) -->
     <!-- =================================================================== -->
     <model name="pallet_START">
       <pose>-5.2 -3.65 0.0 0 0 1.570796</pose>

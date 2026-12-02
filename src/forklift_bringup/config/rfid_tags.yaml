@@ -6,9 +6,10 @@ tags:
   - tag_id: "RFID-ST-START"
     station: "START_PICK"
     role: "pickup"
+    pallet: "pallet_START"
     target_station: "C"
     load_kg: 75.0
-    cargo_desc: "50 kg yük + 25 kg platform (Hedef: C)"
+    cargo_desc: "50 kg yük + 25 kg platform - pallet_START (Hedef: C)"
     x: -5.20
     y: -2.87
 
@@ -24,11 +25,22 @@ tags:
   - tag_id: "RFID-ST-B"
     station: "B"
     role: "pickup"
+    pallet: "pallet_B"
     target_station: "D"
     load_kg: 75.0
-    cargo_desc: "50 kg yük + 25 kg platform (Hedef: D)"
+    cargo_desc: "50 kg yük + 25 kg platform - pallet_B (Hedef: D)"
     x: -3.60
     y: 2.20
+
+  - tag_id: "RFID-ST-A3"
+    station: "A3"
+    role: "pickup"
+    pallet: "pallet_A3"
+    target_station: "B2"
+    load_kg: 75.0
+    cargo_desc: "50 kg yük + 25 kg platform - pallet_A3 (Hedef: B2)"
+    x: -2.00
+    y: 2.50
 
   - tag_id: "RFID-ST-C"
     station: "C"
@@ -39,6 +51,16 @@ tags:
     cargo_desc: "İstasyon C işaretli boşaltma alanı"
     x: 5.20
     y: 2.20
+
+  - tag_id: "RFID-ST-B2"
+    station: "B2"
+    role: "dropoff"
+    accepted_from: ["A3"]
+    target_station: "B2"
+    load_kg: 0.0
+    cargo_desc: "İstasyon B2 (3. Kutu / pallet_A3) işaretli boşaltma alanı"
+    x: 5.20
+    y: -1.00
 
   - tag_id: "RFID-ST-D"
     station: "D"

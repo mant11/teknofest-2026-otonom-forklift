@@ -128,11 +128,13 @@ class RfidMapperNode(Node):
 
         # Yedek varsayılan istasyon etiketleri
         defaults = [
-            {'tag_id': 'RFID-ST-START', 'station': 'START_PICK', 'role': 'pickup', 'target_station': 'C', 'load_kg': 75.0, 'cargo_desc': '50 kg yük + 25 kg platform', 'x': -5.20, 'y': -2.87},
+            {'tag_id': 'RFID-ST-START', 'station': 'START_PICK', 'role': 'pickup', 'pallet': 'pallet_START', 'target_station': 'C',  'load_kg': 75.0, 'cargo_desc': '50 kg yük + 25 kg platform - pallet_START', 'x': -5.20, 'y': -2.87},
             {'tag_id': 'RFID-ST-A',     'station': 'A',          'role': 'station', 'target_station': '',  'load_kg': 0.0,  'cargo_desc': 'İstasyon A', 'x': -5.20, 'y': 2.50},
-            {'tag_id': 'RFID-ST-B',     'station': 'B',          'role': 'pickup', 'target_station': 'D', 'load_kg': 75.0, 'cargo_desc': '50 kg yük + 25 kg platform', 'x': -3.60, 'y': 2.20},
-            {'tag_id': 'RFID-ST-C',     'station': 'C',          'role': 'dropoff', 'target_station': 'C', 'load_kg': 0.0, 'cargo_desc': 'İstasyon C boşaltma', 'x': 5.20, 'y': 2.20},
-            {'tag_id': 'RFID-ST-D',     'station': 'D',          'role': 'dropoff', 'target_station': 'D', 'load_kg': 0.0, 'cargo_desc': 'İstasyon D boşaltma', 'x': 5.20, 'y': -3.20},
+            {'tag_id': 'RFID-ST-B',     'station': 'B',          'role': 'pickup', 'pallet': 'pallet_B',     'target_station': 'D',  'load_kg': 75.0, 'cargo_desc': '50 kg yük + 25 kg platform - pallet_B', 'x': -3.60, 'y': 2.20},
+            {'tag_id': 'RFID-ST-A3',    'station': 'A3',         'role': 'pickup', 'pallet': 'pallet_A3',    'target_station': 'B2', 'load_kg': 75.0, 'cargo_desc': '50 kg yük + 25 kg platform - pallet_A3', 'x': -2.00, 'y': 2.50},
+            {'tag_id': 'RFID-ST-C',     'station': 'C',          'role': 'dropoff', 'target_station': 'C',  'load_kg': 0.0,  'cargo_desc': 'İstasyon C boşaltma', 'x': 5.20, 'y': 2.20},
+            {'tag_id': 'RFID-ST-B2',    'station': 'B2',         'role': 'dropoff', 'target_station': 'B2', 'load_kg': 0.0,  'cargo_desc': 'İstasyon B2 (pallet_A3) boşaltma', 'x': 5.20, 'y': -1.00},
+            {'tag_id': 'RFID-ST-D',     'station': 'D',          'role': 'dropoff', 'target_station': 'D',  'load_kg': 0.0,  'cargo_desc': 'İstasyon D boşaltma', 'x': 5.20, 'y': -3.20},
         ]
         for item in defaults:
             self.tag_catalog[item['tag_id']] = item

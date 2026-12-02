@@ -7,13 +7,17 @@ qr_and_line_node:
     spawn_yaw: 1.57079632679
     hsv_lower: [85, 70, 70]
     hsv_upper: [125, 255, 255]
+    gate_camera_to_task_phases: true
 
 obstacle_monitor_node:
   ros__parameters:
     use_sim_time: true
+    early_detect_distance_m: 2.60
     stop_distance_m: 0.55
-    resume_distance_m: 0.65
-    slow_distance_m: 1.20
+    resume_distance_m: 0.68
+    slow_distance_m: 2.60
+    corridor_half_width_m: 0.46
+    hard_stop_distance_m: 0.28
     front_half_angle_deg: 28.0
     rear_half_angle_deg: 25.0
     min_valid_range_m: 0.18
@@ -54,6 +58,9 @@ hybrid_mission_node:
     obstacle_wait_before_bypass_sec: 15.0
     obstacle_snapshot_delay_sec: 2.0
     warning_beep_interval_sec: 2.0
+    early_detect_distance_m: 2.60
+    corridor_half_width_m: 0.48
+    video_record_dir: ""
 
 live_map_builder_node:
   ros__parameters:
