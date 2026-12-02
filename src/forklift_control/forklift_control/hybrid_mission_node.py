@@ -269,10 +269,14 @@ def compute_wide_side_bypass(
     robot_width: float = 0.72,
     fork_margin: float = 0.25,
     safety_margin: float = 0.45,
+    fork_tail_overhang: float = 1.05,
+    extra_lat: float = 0.0,
+    extra_clear: float = 0.0,
 ):
     """
     Engelin hemen arkasına/köşesine kıvrılmadan yan koridordan güvenli ara noktalar üretip
     hedef hattına yumuşak açıyla bağlanan bypass rotası hesaplar.
+    Çatal/yük kuyruk çıkıntısı (fork_tail_overhang) ve yüklü emniyet payı zorunlu olarak eklenir.
     Dönüş: (side_name, waypoints[(x, y), ...], chosen_offset)
     """
     # Hedef hattı doğrultusu
@@ -290,13 +294,18 @@ def compute_wide_side_bypass(
     right_nx, right_ny = line_uy, -line_ux
 
     obs_along = max(0.55, (obs_x - robot_x) * line_ux + (obs_y - robot_y) * line_uy)
-    base_offset = (robot_width * 0.5) + fork_margin + safety_margin  # ~1.06 m
-    candidate_offsets = [max(1.25, base_offset + 0.19), max(1.10, base_offset + 0.04), 0.95]
+    base_offset = (robot_width * 0.5) + fork_margin + safety_margin + max(0.0, extra_lat)
+    candidate_offsets = [
+        max(1.25 + extra_lat, base_offset + 0.19),
+        max(1.10 + extra_lat * 0.5, base_offset + 0.04),
+        0.95,
+    ]
 
     entry_along = max(0.0, obs_along - 0.85)
     pass_along = obs_along + 0.55
-    clear_along = obs_along + 1.55   # Çatal kuyruğu (-1.05 m) engelin arka köşesini tamamen geçer
-    rejoin_along = obs_along + 2.35  # Hedef hattına yumuşak diyagonal yeniden bağlanma
+    # Çatal/yük kuyruğu (1.05 m boş / 1.12 m yüklü) engelin arka köşesini tamamen geçmeden içeri kırılmaz
+    clear_along = obs_along + max(1.55, fork_tail_overhang + 0.52) + max(0.0, extra_clear)
+    rejoin_along = clear_along + 0.80  # Hedef hattına yumuşak diyagonal yeniden bağlanma
 
     obs_xy = (obs_x, obs_y)
     best = None
@@ -589,6 +598,19 @@ class HybridMissionNode(Node):
         self.bypass_seg_start = (self.spawn_x, self.spawn_y)
         self.bypass_cooldown_until = 0.0
 
+        # Çizgi üstü düz hizalanma kilidi kırıcı, esnek duruş ve salınım/takılma toparlayıcı
+        self.rear_clear = 15.0
+        self.line_alignment_breakout_active = False
+        self.line_breakout_until = 0.0
+        self.stance_mode = 'NORMAL'  # NORMAL, LINE_OBSTACLE_BREAKOUT, FLEX_OFFSET, SAFE_ANGLED_HOLD
+        self.flexible_stance_until = 0.0
+        self.loop_recovery_count = 0
+        self.last_heading_err_sign = 0
+        self.heading_flip_times = []
+        self.progress_anchor_xy = (self.spawn_x, self.spawn_y)
+        self.progress_anchor_t = time.monotonic()
+        self.stance_pub_tick = 0
+
         # Yumuşak hızlanma ve yeniden bağlanma rampası
         self.last_cmd_v = 0.0
         self.last_cmd_w = 0.0
@@ -668,6 +690,7 @@ class HybridMissionNode(Node):
         self.pub_bypass_evt = self.create_publisher(String, '/safety/bypass_event', 10)
         self.pub_dropoff_chk = self.create_publisher(String, '/safety/dropoff_check', 10)
         self.pub_electrical = self.create_publisher(String, '/robot/electrical', 10)
+        self.pub_stance = self.create_publisher(String, '/safety/stance_state', latched_qos)
         self.pub_cam_gate = self.create_publisher(Bool, '/camera/task_active', latched_qos)
         self.pub_cam_gate.publish(Bool(data=False))
 
@@ -860,12 +883,24 @@ class HybridMissionNode(Node):
     # SENSÖR VE ARAYÜZ GERİ ÇAĞIRMALARI
     # =========================================================================
     def loc_odom_cb(self, msg: Odometry):
+        first_loc = not self.loc_odom_received
         self.loc_odom_received = True
         self.odom_received = True
         self.robot_x = float(msg.pose.pose.position.x)
         self.robot_y = float(msg.pose.pose.position.y)
         q = msg.pose.pose.orientation
         self.robot_yaw = normalize_angle(euler_from_quaternion(q.x, q.y, q.z, q.w))
+        if first_loc and self.phase == 'IDLE' and math.hypot(self.robot_x - self.spawn_x, self.robot_y - self.spawn_y) > 0.80:
+            nearest = min(
+                self.nodes.items(),
+                key=lambda kv: math.hypot(kv[1][0] - self.robot_x, kv[1][1] - self.robot_y),
+            )[0]
+            self.current_node = nearest
+            self.segment_start_xy = (self.robot_x, self.robot_y)
+            self.get_logger().info(
+                f'Başlangıç konumu START dışında ({self.robot_x:.2f}, {self.robot_y:.2f}); '
+                f'en yakın düğüm seçildi: {self.current_node}.'
+            )
 
     def joint_state_cb(self, msg: JointState):
         if 'fork_lift_joint' in msg.name:
@@ -959,6 +994,7 @@ class HybridMissionNode(Node):
             self.side_right_clear = float(data.get('right_clear', self.side_right_clear))
             self.front_left_clear = float(data.get('front_left_clear', self.front_left_clear))
             self.front_right_clear = float(data.get('front_right_clear', self.front_right_clear))
+            self.rear_clear = float(data.get('rear_clear', self.rear_clear))
         except Exception:
             pass
 
@@ -1166,21 +1202,22 @@ class HybridMissionNode(Node):
             )
 
             if self.video_writer is None:
-                writer = cv2.VideoWriter(
-                    self.video_filepath,
-                    cv2.VideoWriter_fourcc(*'mp4v'),
-                    15.0,
-                    (w, h),
-                )
-                if not writer.isOpened():
-                    self.video_filepath = os.path.splitext(self.video_filepath)[0] + '.avi'
-                    writer = cv2.VideoWriter(
-                        self.video_filepath,
-                        cv2.VideoWriter_fourcc(*'MJPG'),
+                # Tarayıcı HTML5 <video> uyumu için önce H.264 (avc1), olmazsa mp4v/MJPG kullan
+                writer = None
+                for fourcc_name, ext in (('avc1', '.mp4'), ('mp4v', '.mp4'), ('MJPG', '.avi')):
+                    cand_path = os.path.splitext(self.video_filepath)[0] + ext
+                    cand = cv2.VideoWriter(
+                        cand_path,
+                        cv2.VideoWriter_fourcc(*fourcc_name),
                         15.0,
                         (w, h),
                     )
-                if writer.isOpened():
+                    if cand.isOpened():
+                        self.video_filepath = cand_path
+                        writer = cand
+                        break
+                    cand.release()
+                if writer is not None:
                     self.video_writer = writer
 
             if self.video_writer is not None:
@@ -1637,6 +1674,7 @@ class HybridMissionNode(Node):
             obs_x = self.robot_x + (0.20 + obs_dist) * math.cos(self.robot_yaw)
             obs_y = self.robot_y + (0.20 + obs_dist) * math.sin(self.robot_yaw)
 
+        fork_ctx = self.get_fork_load_context()
         route_rem = self._remaining_route_xy()
         side_name, wps, d_lat = compute_wide_side_bypass(
             robot_x=self.robot_x,
@@ -1650,6 +1688,10 @@ class HybridMissionNode(Node):
             front_left_clear=self.front_left_clear,
             front_right_clear=self.front_right_clear,
             active_obstacles=list(self.active_obstacles.values()),
+            robot_width=2.0 * fork_ctx['half_width_m'],
+            fork_tail_overhang=fork_ctx['tail_overhang_m'],
+            extra_lat=fork_ctx['bypass_extra_lat'],
+            extra_clear=fork_ctx['bypass_extra_clear'],
         )
 
         evt = {
@@ -1686,6 +1728,7 @@ class HybridMissionNode(Node):
 
     def execute_bypass_step(self) -> bool:
         if self.bypass_index >= len(self.bypass_waypoints):
+            self.stop_robot()
             self.bypass_active = False
             self.bypass_waypoints = []
             self.bypass_obstacle_xy = None
@@ -1743,6 +1786,157 @@ class HybridMissionNode(Node):
         return True
 
     # =========================================================================
+    # ÇATAL/YÜK BAĞLAMI ("ÇATALI UNUTMA"), ÇİZGİ KİLİDİ KIRICI VE ESNEK DURUŞ
+    # =========================================================================
+    def get_fork_load_context(self) -> dict:
+        """Çatal yüksekliği, yük durumu ve arka çıkıntı payını her hareket/duruş kararına zorunlu bağlar."""
+        fork_h = max(0.0, float(self.fork_pos))
+        fork_raised = (fork_h > 0.04) or (self.target_fork_height > 0.04)
+        loaded = bool(self.is_loaded)
+        tail_overhang_m = 1.12 if loaded else 1.05
+        half_width_m = 0.36 if loaded else 0.31
+        safe_stop_m = self.obs_stop_dist + (0.08 if loaded else (0.04 if fork_raised else 0.0))
+        safe_resume_m = safe_stop_m + 0.14
+        turn_sweep_radius_m = math.hypot(tail_overhang_m, half_width_m)
+        bypass_extra_lat = 0.12 if loaded else (0.06 if fork_raised else 0.0)
+        bypass_extra_clear = 0.22 if loaded else (0.10 if fork_raised else 0.0)
+        max_v_eff = 0.44 if loaded else (0.48 if fork_raised else self.max_v)
+        max_w_eff = 0.48 if loaded else (0.62 if fork_raised else self.max_w)
+        rear_safe_for_turn = (self.rear_clear >= (tail_overhang_m * 0.55))
+        return {
+            'is_loaded': loaded,
+            'fork_pos_m': round(fork_h, 4),
+            'fork_raised': fork_raised,
+            'tail_overhang_m': tail_overhang_m,
+            'half_width_m': half_width_m,
+            'safe_stop_m': round(safe_stop_m, 3),
+            'safe_resume_m': round(safe_resume_m, 3),
+            'turn_sweep_radius_m': round(turn_sweep_radius_m, 3),
+            'bypass_extra_lat': bypass_extra_lat,
+            'bypass_extra_clear': bypass_extra_clear,
+            'max_v_eff': max_v_eff,
+            'max_w_eff': max_w_eff,
+            'rear_clear_m': round(self.rear_clear, 2),
+            'rear_safe_for_turn': bool(rear_safe_for_turn),
+        }
+
+    def _publish_stance_state(self, fork_ctx=None):
+        ctx = fork_ctx or self.get_fork_load_context()
+        payload = {
+            'stance_mode': self.stance_mode,
+            'line_breakout': bool(self.line_alignment_breakout_active),
+            'loop_recovery_count': int(self.loop_recovery_count),
+            'fork_ctx': ctx,
+            'timestamp': time.strftime('%H:%M:%S'),
+        }
+        self.pub_stance.publish(String(data=json.dumps(payload, ensure_ascii=False)))
+
+    def _update_line_obstacle_lock_breakout(self, is_reverse_dock: bool, fork_ctx: dict):
+        """
+        Kağıt/çizgi üstünden geçerken engel çıktığında robotun çizgiye düz hizalanmaya çalışıp
+        kilitlenmesini önleyen özel durum bloğu.
+        """
+        now_m = time.monotonic()
+        near_obs = (
+            self.obstacle_detected
+            or self.last_corridor_eval.get('path_blocked', False)
+            or (self.min_obstacle_dist <= max(1.25, fork_ctx['safe_stop_m'] + 0.55))
+        )
+        on_line_zone = bool(self.line_valid or is_reverse_dock)
+
+        if on_line_zone and near_obs:
+            if not self.line_alignment_breakout_active:
+                self.line_alignment_breakout_active = True
+                self.stance_mode = 'LINE_OBSTACLE_BREAKOUT'
+                self.get_logger().warn(
+                    f'Çizgi/şerit üstünde engel algılandı; katı düz hizalanma kilidi kırıldı '
+                    f'(çatal: {fork_ctx["fork_pos_m"]*100:.1f} cm, yüklü: {fork_ctx["is_loaded"]}, '
+                    f'kuyruk payı: {fork_ctx["tail_overhang_m"]:.2f} m).'
+                )
+            self.line_breakout_until = max(self.line_breakout_until, now_m + 3.5)
+        elif self.line_alignment_breakout_active and (now_m > self.line_breakout_until) and (not near_obs):
+            self.line_alignment_breakout_active = False
+            if self.stance_mode == 'LINE_OBSTACLE_BREAKOUT':
+                self.stance_mode = 'NORMAL'
+
+    def _reset_loop_tracker(self):
+        self.heading_flip_times.clear()
+        self.last_heading_err_sign = 0
+        self.progress_anchor_xy = (self.robot_x, self.robot_y)
+        self.progress_anchor_t = time.monotonic()
+
+    def _check_and_recover_motion_loop(self, heading_err: float, dist_to_target: float, target_name: str, fork_ctx: dict) -> bool:
+        """
+        Salınım/takılma/chatter tespit ettiğinde katı duruş kalıbından çıkıp esnek (açılı/ofset)
+        duruş ile takılmadan toparlanmayı sağlar. True dönerse bu adımda hedefe esnek varış kabul edilir.
+        """
+        now_m = time.monotonic()
+
+        # Yönelim hatası işaret çevirme (180° ping-pong) tespiti
+        if abs(heading_err) > math.radians(40.0):
+            sgn = 1 if heading_err > 0.0 else -1
+            if self.last_heading_err_sign != 0 and sgn != self.last_heading_err_sign:
+                self.heading_flip_times.append(now_m)
+            self.last_heading_err_sign = sgn
+        self.heading_flip_times = [t for t in self.heading_flip_times if (now_m - t) <= 4.0]
+
+        # İlerleme tespiti
+        moved = math.hypot(self.robot_x - self.progress_anchor_xy[0], self.robot_y - self.progress_anchor_xy[1])
+        if moved >= 0.09:
+            self.progress_anchor_xy = (self.robot_x, self.robot_y)
+            self.progress_anchor_t = now_m
+
+        chatter = bool((self.latest_obstacle_info or {}).get('chatter_detected', False))
+        heading_loop = (len(self.heading_flip_times) >= 3)
+        stalled = ((now_m - self.progress_anchor_t) >= 4.5) and (dist_to_target > self.pos_tol)
+
+        if not (heading_loop or stalled or chatter):
+            if self.stance_mode in ('FLEX_OFFSET', 'SAFE_ANGLED_HOLD') and now_m > self.flexible_stance_until:
+                self.stance_mode = 'NORMAL'
+            return False
+
+        self.loop_recovery_count += 1
+        self.stop_robot()
+        self.line_alignment_breakout_active = True
+        self.line_breakout_until = now_m + 5.0
+        self.flexible_stance_until = now_m + 5.0
+        self.segment_start_xy = (self.robot_x, self.robot_y)
+        self.resume_ramp_until = now_m + 1.4
+        self._reset_loop_tracker()
+
+        reason = 'yönelim salınımı' if heading_loop else ('LiDAR chatter' if chatter else 'ilerleme durması')
+        is_precision_dock = (
+            self.phase == 'ADV_MOVING'
+            and str((self.active_step or {}).get('action', 'visit')) in ('pickup', 'dropoff')
+            and self.route_index == len(self.active_route) - 1
+        )
+
+        # Ara düğüm / kapı düğümü (q5/q6) / ziyaret yakınında kilitlendiyse açılı/ofset duruşla geçişi kabul et
+        if (not is_precision_dock) and dist_to_target <= 0.24:
+            self.stance_mode = 'FLEX_OFFSET'
+            self.get_logger().warn(
+                f'Takılma/loop kırıldı ({reason}, #{self.loop_recovery_count}): '
+                f'{target_name} düğümüne esnek/ofset duruşla ({dist_to_target*100:.1f} cm) geçiş onaylandı '
+                f'(çatal: {fork_ctx["fork_pos_m"]*100:.1f} cm, yüklü: {fork_ctx["is_loaded"]}).'
+            )
+            self._publish_stance_state(fork_ctx)
+            return True
+
+        # Dar alan / arka çatal engeli varsa açılı güvenli duruşa geç
+        if not fork_ctx['rear_safe_for_turn']:
+            self.stance_mode = 'SAFE_ANGLED_HOLD'
+        else:
+            self.stance_mode = 'FLEX_OFFSET'
+
+        self.get_logger().warn(
+            f'Takılma/loop kırıldı ({reason}, #{self.loop_recovery_count}): '
+            f'duruş modu={self.stance_mode}, hedef={target_name} ({dist_to_target:.2f} m), '
+            f'çatal={fork_ctx["fork_pos_m"]*100:.1f} cm, arka boşluk={fork_ctx["rear_clear_m"]:.2f} m.'
+        )
+        self._publish_stance_state(fork_ctx)
+        return False
+
+    # =========================================================================
     # ROTA VE ÇİZGİ TAKİP KONTROLCÜSÜ
     # =========================================================================
     def execute_route_step(self) -> bool:
@@ -1750,6 +1944,7 @@ class HybridMissionNode(Node):
             self.stop_robot()
             return True
 
+        fork_ctx = self.get_fork_load_context()
         target_name = self.active_route[self.route_index]
         tx, ty, node_yaw = self.nodes[target_name]
         tyaw = self.goal_yaw_override if (
@@ -1778,33 +1973,60 @@ class HybridMissionNode(Node):
         prev_name = self.active_route[self.route_index - 1] if self.route_index > 0 else self.current_node
         is_reverse_dock = (prev_name, target_name) in self.reverse_dock_segments
 
-        cmd = Twist()
+        # Çizgi üstünde engel çıkarsa düz hizalanma kilidini kır
+        self._update_line_obstacle_lock_breakout(is_reverse_dock, fork_ctx)
+        flex_active = (
+            self.line_alignment_breakout_active
+            or (time.monotonic() < self.flexible_stance_until)
+            or self.stance_mode in ('LINE_OBSTACLE_BREAKOUT', 'FLEX_OFFSET', 'SAFE_ANGLED_HOLD')
+        )
 
-        reached_xy = (dist_to_target <= self.pos_tol) or (
+        # Hedef aşıldıysa (along_rem <= 0.04) veya esnek duruş aktifse seg_angle yerine doğrudan hedefe yönel
+        use_seg_align = (
+            (not flex_active)
+            and (dist_to_target < 0.20)
+            and (along_rem > 0.04)
+            and (seg_len > 1e-3)
+        )
+        path_angle = seg_angle if use_seg_align else math.atan2(dy, dx)
+        desired_yaw = normalize_angle(path_angle + math.pi) if is_reverse_dock else path_angle
+        heading_err = normalize_angle(desired_yaw - self.robot_yaw)
+        self.goal_yaw_error_deg = float(abs(math.degrees(heading_err)))
+
+        # Salınım / kilitlenme tespiti ve esnek toparlanma
+        flex_accept = self._check_and_recover_motion_loop(heading_err, dist_to_target, target_name, fork_ctx)
+
+        reached_xy = flex_accept or (dist_to_target <= self.pos_tol) or (
             dist_to_target <= 0.06 and along_rem <= 0.01
         )
         if reached_xy:
             if self.route_index == len(self.active_route) - 1:
                 yaw_err = normalize_angle(tyaw - self.robot_yaw)
                 self.goal_yaw_error_deg = float(abs(math.degrees(yaw_err)))
-                if abs(yaw_err) > self.yaw_tol_rad:
-                    self.publish_ramped_cmd(0.0, max(-0.5, min(0.5, 1.8 * yaw_err)))
+                # Esnek ofset duruşta kapı/ziyaret düğümlerinde katı düz açı kilidini esnet (yük alma/bırakmada hassas hizalama korunur)
+                is_pick_or_drop = (
+                    self.phase == 'ADV_MOVING'
+                    and str((self.active_step or {}).get('action', 'visit')) in ('pickup', 'dropoff')
+                )
+                eff_yaw_tol = self.yaw_tol_rad if is_pick_or_drop else (
+                    math.radians(22.0) if (flex_active or flex_accept) else self.yaw_tol_rad
+                )
+                if abs(yaw_err) > eff_yaw_tol:
+                    rot_lim = min(0.50, fork_ctx['max_w_eff'])
+                    self.publish_ramped_cmd(0.0, max(-rot_lim, min(rot_lim, 1.8 * yaw_err)))
                     return False
 
             self.current_node = target_name
             self.segment_start_xy = (tx, ty)
             self.route_index += 1
+            self._reset_loop_tracker()
             if self.route_index >= len(self.active_route):
                 self.stop_robot()
                 return True
             return False
 
-        path_angle = seg_angle if (dist_to_target < 0.20 and seg_len > 1e-3) else math.atan2(dy, dx)
-        desired_yaw = normalize_angle(path_angle + math.pi) if is_reverse_dock else path_angle
-        heading_err = normalize_angle(desired_yaw - self.robot_yaw)
-        self.goal_yaw_error_deg = float(abs(math.degrees(heading_err)))
-
-        max_w_eff = 0.52 if self.is_loaded else self.max_w
+        max_w_eff = fork_ctx['max_w_eff']
+        max_v_eff = fork_ctx['max_v_eff']
         if is_reverse_dock:
             slow_scale = 1.0
         else:
@@ -1812,22 +2034,32 @@ class HybridMissionNode(Node):
             if self.obstacle_slow and self.latest_obstacle_info is None:
                 slow_scale = min(slow_scale, max(0.22, self.raw_speed_scale))
 
-        turn_in_place_thresh = 0.65 if dist_to_target < 0.15 else 0.25
+        # Esnek duruşta daha yumuşak açılı harekete izin ver; çatal arka çıkıntısını koru
+        turn_in_place_thresh = 0.55 if flex_active else (0.65 if dist_to_target < 0.15 else 0.25)
         if abs(heading_err) > turn_in_place_thresh:
+            # Arka çatal boşluğu dar ve yüklü/çatal yukarıdaysa dönüş hızını yarıya düşür
+            turn_scale = 0.60 if (not fork_ctx['rear_safe_for_turn']) else 1.0
             target_v = 0.0
-            target_w = max(-max_w_eff, min(max_w_eff, 2.0 * heading_err))
+            target_w = max(-max_w_eff * turn_scale, min(max_w_eff * turn_scale, 2.0 * heading_err))
             self.publish_ramped_cmd(target_v, target_w)
             return False
 
         if is_reverse_dock:
             speed = min(self.dock_v, max(0.06, 0.65 * dist_to_target))
             target_v = -speed
-            vision_corr = (0.7 * self.line_lat_err + 0.35 * self.line_yaw_err) if self.line_valid else 0.0
-            ang = 2.2 * heading_err - 1.4 * cte + vision_corr
+            # Çizgi üstünde engel varken katı şerit merkezlemesi kilitlenmeyi önlemek için kapatılır
+            vision_corr = (
+                (0.7 * self.line_lat_err + 0.35 * self.line_yaw_err)
+                if (self.line_valid and not self.line_alignment_breakout_active)
+                else 0.0
+            )
+            cte_gain = 0.40 if flex_active else 1.4
+            ang = 2.2 * heading_err - cte_gain * cte + vision_corr
         else:
-            speed = min(self.max_v * slow_scale, max(0.08, 0.85 * dist_to_target))
+            speed = min(max_v_eff * slow_scale, max(0.08, 0.85 * dist_to_target))
             target_v = speed
-            ang = 2.0 * heading_err - 1.5 * cte
+            cte_gain = 0.45 if flex_active else 1.5
+            ang = 2.0 * heading_err - cte_gain * cte
 
         target_w = max(-max_w_eff, min(max_w_eff, ang))
         self.publish_ramped_cmd(target_v, target_w)
@@ -1925,14 +2157,16 @@ class HybridMissionNode(Node):
             return self.obstacle_detected
 
         info = self.latest_obstacle_info
-        stop_thresh = self.obs_resume_dist if self.obstacle_detected else self.obs_stop_dist
+        fork_ctx = self.get_fork_load_context()
+        stop_thresh = fork_ctx['safe_resume_m'] if self.obstacle_detected else fork_ctx['safe_stop_m']
+        eff_corridor_hw = max(self.corridor_half_width, fork_ctx['half_width_m'] + 0.14)
         res = evaluate_route_obstacle_corridor(
             robot_x=self.robot_x,
             robot_y=self.robot_y,
             robot_yaw=self.robot_yaw,
             front_points_lidar=info.get('front_points', []),
             route_xy_remaining=self._remaining_route_xy(),
-            corridor_half_width=self.corridor_half_width,
+            corridor_half_width=eff_corridor_hw,
             stop_dist=stop_thresh,
             early_dist=self.early_detect_dist,
             hard_stop_dist=float(info.get('hard_stop_dist', self.min_obstacle_dist)),
@@ -1958,9 +2192,15 @@ class HybridMissionNode(Node):
             self.elec_tick = 0
             self.publish_electrical_telemetry()
 
+        self.stance_pub_tick += 1
+        if self.stance_pub_tick >= 10:
+            self.stance_pub_tick = 0
+            self._publish_stance_state()
+
         if self.emergency_stop_active:
             self.state_id = RobotStatus.STATE_EMERGENCY_STOP
             self.plc_req_start_time = time.monotonic()
+            self._reset_loop_tracker()
             self.stop_robot()
             # Yüklü E-Stop çatal kilidi (0.00 cm düşüş) korunur
             self.update_fork_effort_control(hold_pos=self.estop_fork_hold_pos)
@@ -1970,6 +2210,7 @@ class HybridMissionNode(Node):
         self.update_fork_effort_control()
 
         if self.manual_switch_active:
+            self._reset_loop_tracker()
             self._update_camera_and_video_lifecycle()
             return
 
@@ -1991,6 +2232,7 @@ class HybridMissionNode(Node):
 
         if corridor_blocked_now and self.phase in moving_phases and time.monotonic() > self.bypass_cooldown_until:
             self.plc_req_start_time = time.monotonic()
+            self._reset_loop_tracker()
             self.stop_robot()
             self.obstacle_wait_sec += self.control_dt
 

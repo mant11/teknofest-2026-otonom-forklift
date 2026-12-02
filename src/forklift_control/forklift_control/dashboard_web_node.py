@@ -16,11 +16,14 @@ Ayrı Ekran / Laptop-Tablet Uyumlu Canlı Harita, RFID, Engel Bildirimi ve Kontr
 import base64
 import json
 import math
+import os
 import socket
 import subprocess
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import cv2
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
@@ -214,6 +217,80 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   button.danger { background: #b91c1c; border-color: #ef4444; }
   button.warn { background: #b45309; border-color: #f59e0b; }
   button.magenta { background: #86198f; border-color: #e879f9; }
+
+  .rec-strip {
+    border-top: 1px solid var(--border);
+    background: #101723;
+    padding: 6px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    max-height: 112px;
+    overflow-y: auto;
+  }
+  .rec-strip-hdr {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--blue);
+  }
+  .rec-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .rec-chip {
+    background: var(--panel2);
+    border: 1px solid rgba(56,189,248,0.4);
+    color: var(--text);
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-size: 10.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .rec-chip:hover { background: #0c4a6e; border-color: #38bdf8; }
+  .rec-modal {
+    display: none;
+    position: absolute;
+    inset: 10px;
+    z-index: 25;
+    background: rgba(9,14,21,0.96);
+    border: 1px solid #38bdf8;
+    border-radius: 10px;
+    padding: 10px;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .rec-modal.show { display: flex; }
+  .rec-modal-hdr {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 700;
+    color: #38bdf8;
+  }
+  .rec-modal video {
+    width: 100%;
+    flex: 1;
+    min-height: 180px;
+    max-height: 100%;
+    background: #000;
+    border-radius: 6px;
+    object-fit: contain;
+  }
+  .rec-modal-meta {
+    font-size: 11.5px;
+    color: #cbd5e1;
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
 </style>
 </head>
 <body>
@@ -252,6 +329,23 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <span><i class="dot" style="background:#e879f9"></i>İstasyon RFID</span>
         <span><i class="dot" style="background:#facc15"></i>Test RFID</span>
         <span><i class="dot" style="background:#ef4444"></i>Engel / Kapı</span>
+      </div>
+      <div id="recModal" class="rec-modal">
+        <div class="rec-modal-hdr">
+          <span id="recModalTitle">Görev Kayıt İzleme</span>
+          <button class="danger" style="padding:3px 9px;font-size:11px" onclick="closeRecPlayer()">Kapat ×</button>
+        </div>
+        <video id="recVideoEl" controls playsinline preload="metadata"></video>
+        <div class="rec-modal-meta" id="recModalMeta">-</div>
+      </div>
+    </div>
+    <div class="rec-strip">
+      <div class="rec-strip-hdr">
+        <span>Görev Analiz Kayıtları — Yanaşma / Yük Alma / Bırakma (Tıkla İzle)</span>
+        <span id="recCount" style="color:#94a3b8;font-weight:500">0 kayıt</span>
+      </div>
+      <div id="recChips" class="rec-chips">
+        <span style="font-size:11px;color:#64748b">Henüz görev kaydı bulunmuyor.</span>
       </div>
     </div>
   </section>
@@ -686,8 +780,9 @@ function updateUI(d) {
   document.getElementById('eVolt').textContent = elec.voltage_v.toFixed(1);
   document.getElementById('eCurr').textContent = elec.current_a.toFixed(1);
   document.getElementById('ePow').textContent = Math.round(elec.power_w);
+  const stMode = (d.stance_state && d.stance_state.stance_mode) ? d.stance_state.stance_mode : 'NORMAL';
   document.getElementById('kvForkTop').textContent =
-    `Çatal: ${(d.fork_pos_m * 100).toFixed(1)} cm | ${d.is_loaded ? 'Yüklü (75 kg)' : 'Yüksüz'}`;
+    `Çatal: ${(d.fork_pos_m * 100).toFixed(1)} cm | ${d.is_loaded ? 'Yüklü (75 kg)' : 'Yüksüz'} | Duruş: ${stMode}`;
 
   document.getElementById('stateBanner').textContent = d.state_name || 'Bekleniyor';
   document.getElementById('taskBadge').textContent = `Görev: ${d.pickup_target} → ${d.dropoff_target}`;
@@ -829,11 +924,65 @@ async function sendFork(height) {
   });
 }
 
+let lastVideoSig = '';
+let cachedVideos = [];
+
+function openRecPlayer(idx) {
+  const v = cachedVideos[idx];
+  if (!v) return;
+  const modal = document.getElementById('recModal');
+  const vid = document.getElementById('recVideoEl');
+  document.getElementById('recModalTitle').textContent =
+    `${v.station || '-'} — ${v.stage || 'GÖREV'} (${v.timestamp || '-'})`;
+  document.getElementById('recModalMeta').textContent =
+    `Saat: ${v.timestamp || '-'} | Konum: (${Number(v.x || 0).toFixed(2)}, ${Number(v.y || 0).toFixed(2)}) m | ` +
+    `Kare: ${v.frames || '-'} | Süre: ${Number(v.duration_sec || 0).toFixed(1)} sn | Dosya: ${v.filename}`;
+  vid.src = v.url;
+  vid.load();
+  modal.className = 'rec-modal show';
+  vid.play().catch(() => {});
+}
+
+function closeRecPlayer() {
+  const modal = document.getElementById('recModal');
+  const vid = document.getElementById('recVideoEl');
+  vid.pause();
+  vid.removeAttribute('src');
+  vid.load();
+  modal.className = 'rec-modal';
+}
+
+async function pollVideos() {
+  try {
+    const r = await fetch('/api/videos', { cache: 'no-store' });
+    if (!r.ok) return;
+    const data = await r.json();
+    const list = data.videos || [];
+    const sig = list.map(v => `${v.filename}:${v.size_kb}:${v.frames}`).join('|');
+    if (sig === lastVideoSig) return;
+    lastVideoSig = sig;
+    cachedVideos = list;
+    document.getElementById('recCount').textContent = `${list.length} kayıt`;
+    const box = document.getElementById('recChips');
+    if (list.length === 0) {
+      box.innerHTML = '<span style="font-size:11px;color:#64748b">Henüz görev kaydı bulunmuyor.</span>';
+    } else {
+      box.innerHTML = list.slice(0, 14).map((v, i) => `
+        <button class="rec-chip" onclick="openRecPlayer(${i})" title="${v.filename}">
+          ▶ ${v.time_short || v.timestamp} | ${v.station} (${v.stage}) | (${Number(v.x || 0).toFixed(2)}, ${Number(v.y || 0).toFixed(2)}) m
+        </button>
+      `).join('');
+    }
+  } catch (e) {}
+}
+
 window.addEventListener('resize', renderCanvas);
 setInterval(pollState, 220);
 setInterval(pollMap, 800);
+setInterval(pollVideos, 2500);
 pollMap();
 pollState();
+pollVideos();
 </script>
 </body>
 </html>
@@ -849,12 +998,16 @@ class DashboardWebNode(Node):
         self.declare_parameter('spawn_x', -5.2)
         self.declare_parameter('spawn_y', -2.15)
         self.declare_parameter('spawn_yaw', 1.57079632679)
+        self.declare_parameter('video_record_dir', '')
 
         self.web_host = str(self.get_parameter('web_host').value)
         self.web_port = int(self.get_parameter('web_port').value)
         self.spawn_x = float(self.get_parameter('spawn_x').value)
         self.spawn_y = float(self.get_parameter('spawn_y').value)
         self.spawn_yaw = float(self.get_parameter('spawn_yaw').value)
+        vdir = str(self.get_parameter('video_record_dir').value).strip()
+        self.video_record_dir = vdir if vdir else os.path.expanduser('~/forklift_kayitlar')
+        self.transcode_lock = threading.Lock()
 
         self.lock = threading.Lock()
         self.status = RobotStatus()
@@ -885,6 +1038,7 @@ class DashboardWebNode(Node):
         self.warning_sound = {'active': False}
         self.penalties = {'total_penalty_points': 0, 'counts': {}, 'events': []}
         self.electrical = {'voltage_v': 52.0, 'current_a': 2.4, 'power_w': 125.0, 'battery_pct': 100.0}
+        self.stance_state = {'stance_mode': 'NORMAL', 'line_breakout': False, 'loop_recovery_count': 0}
         self.map_payload = {'width': 0, 'height': 0, 'resolution': 0.05, 'origin_x': -8.0, 'origin_y': -5.5, 'data_b64': ''}
 
         latched_qos = QoSProfile(
@@ -908,6 +1062,7 @@ class DashboardWebNode(Node):
         self.create_subscription(String, '/safety/obstacle_alert', self.obs_alert_cb, 10)
         self.create_subscription(String, '/safety/warning_sound', self.warning_cb, 10)
         self.create_subscription(String, '/safety/penalties', self.penalties_cb, latched_qos)
+        self.create_subscription(String, '/safety/stance_state', self.stance_cb, latched_qos)
         self.create_subscription(String, '/robot/electrical', self.electrical_cb, 10)
 
         self.pub_rfid_raw = self.create_publisher(String, '/rfid/raw_read', 10)
@@ -1083,6 +1238,176 @@ class DashboardWebNode(Node):
         except Exception:
             pass
 
+    def stance_cb(self, msg: String):
+        try:
+            data = json.loads(msg.data)
+            with self.lock:
+                self.stance_state = data
+        except Exception:
+            pass
+
+    def list_recorded_videos(self) -> dict:
+        """~/forklift_kayitlar altındaki görev kayıtlarını saat + (x, y) loglarıyla eşleştirip listeler."""
+        vdir = self.video_record_dir
+        if not os.path.isdir(vdir):
+            return {'videos': []}
+
+        meta_by_file = {}
+        log_path = os.path.join(vdir, 'task_video_log.jsonl')
+        if os.path.isfile(log_path):
+            try:
+                with open(log_path, 'r', encoding='utf-8') as f:
+                    for ln in f:
+                        ln = ln.strip()
+                        if not ln:
+                            continue
+                        try:
+                            rec = json.loads(ln)
+                        except Exception:
+                            continue
+                        fname = os.path.basename(str(rec.get('video_file', '')))
+                        if not fname:
+                            continue
+                        info = meta_by_file.setdefault(fname, {
+                            'timestamp': '',
+                            'station': '',
+                            'stage': '',
+                            'x': 0.0,
+                            'y': 0.0,
+                            'frames': 0,
+                            'duration_sec': 0.0,
+                        })
+                        ev = rec.get('event', '')
+                        if ev == 'START' and not info['timestamp']:
+                            info['timestamp'] = str(rec.get('timestamp', ''))
+                            info['station'] = str(rec.get('station', ''))
+                            info['stage'] = str(rec.get('stage', ''))
+                            info['x'] = float(rec.get('x', 0.0))
+                            info['y'] = float(rec.get('y', 0.0))
+                        elif ev in ('STAGE_CHANGE', 'STOP', 'FRAME_TICK'):
+                            if rec.get('stage'):
+                                info['stage'] = str(rec.get('stage'))
+                            if rec.get('station'):
+                                info['station'] = str(rec.get('station'))
+                            if 'x' in rec:
+                                info['x'] = float(rec.get('x', info['x']))
+                            if 'y' in rec:
+                                info['y'] = float(rec.get('y', info['y']))
+                            if 'frames' in rec:
+                                info['frames'] = int(rec.get('frames', info['frames']))
+                            if 'duration_sec' in rec:
+                                info['duration_sec'] = float(rec.get('duration_sec', info['duration_sec']))
+                            if ev == 'STOP' and rec.get('timestamp'):
+                                info['timestamp'] = str(rec.get('timestamp'))
+            except Exception:
+                pass
+
+        videos = []
+        try:
+            entries = sorted(
+                (
+                    f for f in os.listdir(vdir)
+                    if os.path.isfile(os.path.join(vdir, f))
+                    and f.lower().endswith(('.mp4', '.webm', '.avi'))
+                ),
+                key=lambda fn: os.path.getmtime(os.path.join(vdir, fn)),
+                reverse=True,
+            )
+        except Exception:
+            entries = []
+
+        for fn in entries:
+            full = os.path.join(vdir, fn)
+            try:
+                sz_kb = round(os.path.getsize(full) / 1024.0, 1)
+                if sz_kb < 1.0:
+                    continue
+                mtime_str = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(os.path.getmtime(full)))
+            except Exception:
+                continue
+            meta = meta_by_file.get(fn, {})
+            ts = meta.get('timestamp') or mtime_str
+            time_short = ts.split(' ')[-1] if ' ' in ts else ts
+            # Dosya adından yedek istasyon/aşama çıkarımı
+            station = meta.get('station', '')
+            stage = meta.get('stage', '')
+            if not station:
+                parts = os.path.splitext(fn)[0].split('_')
+                if len(parts) >= 4:
+                    station = parts[3]
+                    stage = '_'.join(parts[4:]) if len(parts) > 4 else 'KAYIT'
+            videos.append({
+                'filename': fn,
+                'url': '/api/video/' + urllib.parse.quote(fn),
+                'timestamp': ts,
+                'time_short': time_short,
+                'station': station or '-',
+                'stage': stage or 'GÖREV',
+                'x': round(float(meta.get('x', 0.0)), 2),
+                'y': round(float(meta.get('y', 0.0)), 2),
+                'frames': int(meta.get('frames', 0)),
+                'duration_sec': round(float(meta.get('duration_sec', 0.0)), 1),
+                'size_kb': sz_kb,
+            })
+        return {'videos': videos}
+
+    def resolve_playable_video_path(self, raw_name: str):
+        """Güvenli dosya doğrulaması yapar; eski mp4v kayıtları tarayıcı için tek seferlik H.264 (avc1) önbelleğe çevirir."""
+        fn = os.path.basename(urllib.parse.unquote(raw_name.split('?', 1)[0]))
+        if not fn or fn in ('.', '..') or not fn.lower().endswith(('.mp4', '.webm', '.avi')):
+            return None, ''
+        src_path = os.path.join(self.video_record_dir, fn)
+        if not os.path.isfile(src_path):
+            return None, ''
+
+        if fn.lower().endswith('.webm'):
+            return src_path, 'video/webm'
+        if fn.lower().endswith('.avi'):
+            return src_path, 'video/x-msvideo'
+
+        # MP4 zaten H.264 (avc1) ise doğrudan sun
+        try:
+            with open(src_path, 'rb') as f:
+                head = f.read(65536)
+            if b'avc1' in head:
+                return src_path, 'video/mp4'
+        except Exception:
+            return src_path, 'video/mp4'
+
+        # Eski mp4v kaydıysa HTML5 <video> uyumu için tek seferlik avc1 önbellek oluştur
+        cache_dir = os.path.join(self.video_record_dir, '.web_cache')
+        cache_path = os.path.join(cache_dir, fn)
+        with self.transcode_lock:
+            if os.path.isfile(cache_path) and os.path.getsize(cache_path) > 1024:
+                return cache_path, 'video/mp4'
+            try:
+                os.makedirs(cache_dir, exist_ok=True)
+                cap = cv2.VideoCapture(src_path)
+                if not cap.isOpened():
+                    return src_path, 'video/mp4'
+                fps = cap.get(cv2.CAP_PROP_FPS) or 15.0
+                w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+                h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                tmp_path = cache_path + '.tmp.mp4'
+                out = cv2.VideoWriter(tmp_path, cv2.VideoWriter_fourcc(*'avc1'), fps, (w, h))
+                if not out.isOpened():
+                    cap.release()
+                    out.release()
+                    return src_path, 'video/mp4'
+                while True:
+                    ok, frame = cap.read()
+                    if not ok:
+                        break
+                    out.write(frame)
+                cap.release()
+                out.release()
+                if os.path.isfile(tmp_path) and os.path.getsize(tmp_path) > 1024:
+                    os.replace(tmp_path, cache_path)
+                    return cache_path, 'video/mp4'
+            except Exception:
+                pass
+        return src_path, 'video/mp4'
+
     def get_state_dict(self) -> dict:
         with self.lock:
             st = self.status
@@ -1131,6 +1456,7 @@ class DashboardWebNode(Node):
                 'warning_sound': dict(self.warning_sound),
                 'penalties': dict(self.penalties),
                 'electrical': dict(self.electrical),
+                'stance_state': dict(self.stance_state),
             }
 
     def handle_control(self, data: dict):
@@ -1379,6 +1705,54 @@ class DashboardWebNode(Node):
                     with node_ref.lock:
                         mp = dict(node_ref.map_payload)
                     self._send_json(mp)
+                elif self.path.startswith('/api/videos'):
+                    self._send_json(node_ref.list_recorded_videos())
+                elif self.path.startswith('/api/video/'):
+                    raw_name = self.path[len('/api/video/'):]
+                    vpath, ctype = node_ref.resolve_playable_video_path(raw_name)
+                    if not vpath:
+                        self.send_response(404)
+                        self.end_headers()
+                        return
+                    try:
+                        fsize = os.path.getsize(vpath)
+                        range_hdr = self.headers.get('Range')
+                        start = 0
+                        end = fsize - 1
+                        code = 200
+                        if range_hdr and range_hdr.startswith('bytes='):
+                            rng = range_hdr[6:].split(',')[0].strip()
+                            if '-' in rng:
+                                s_str, e_str = rng.split('-', 1)
+                                if s_str:
+                                    start = max(0, int(s_str))
+                                if e_str:
+                                    end = min(fsize - 1, int(e_str))
+                                if start <= end < fsize:
+                                    code = 206
+                        length = (end - start) + 1
+                        self.send_response(code)
+                        self.send_header('Content-Type', ctype)
+                        self.send_header('Accept-Ranges', 'bytes')
+                        self.send_header('Content-Length', str(length))
+                        if code == 206:
+                            self.send_header('Content-Range', f'bytes {start}-{end}/{fsize}')
+                        self.send_header('Cache-Control', 'no-store')
+                        self.end_headers()
+                        with open(vpath, 'rb') as vf:
+                            vf.seek(start)
+                            rem = length
+                            while rem > 0:
+                                chunk = vf.read(min(65536, rem))
+                                if not chunk:
+                                    break
+                                self.wfile.write(chunk)
+                                rem -= len(chunk)
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                    except Exception:
+                        self.send_response(500)
+                        self.end_headers()
                 else:
                     self.send_response(404)
                     self.end_headers()
