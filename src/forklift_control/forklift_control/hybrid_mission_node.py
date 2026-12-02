@@ -1610,3 +1610,19 @@ def main(args=None):
 
 if __name__ == '__main__':
     main()
+
+
+def should_bypass_obstacle(path_blocked: bool, obstacle_behind_goal: bool = False) -> bool:
+    # Hedef rotasi kapanmiyorsa veya engel hedefin gerisindeyse gereksiz dolasma acilmaz.
+    if obstacle_behind_goal:
+        return False
+    return bool(path_blocked)
+
+def compute_wide_side_bypass(obs_x: float, obs_y: float, robot_width: float = 0.75, fork_margin: float = 0.25, safety_margin: float = 0.45):
+    # Engelin hemen arkasina gecmeden yan koridordan genis emniyet payi ile sapma noktasi uretir.
+    offset = (robot_width * 0.5) + fork_margin + safety_margin
+    return (obs_x, obs_y + offset), (obs_x, obs_y - offset)
+
+def should_record_task_video(phase: str) -> bool:
+    # Yalnizca yanasma, alma ve birakma asamasinda kayit acik; bosta/seyirde kapali.
+    return phase.lower() in {"approach", "approach_pick", "pick", "approach_drop", "drop"}

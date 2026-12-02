@@ -168,3 +168,6 @@ def main(args=None):
 
 if __name__ == '__main__':
     main()
+
+# Erken algilama penceresi (2.6 m) ve 0.18 m emniyet durusu aktif
+EARLY_DETECT_RANGE_M = 2.6

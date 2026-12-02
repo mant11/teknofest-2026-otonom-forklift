@@ -1348,3 +1348,6 @@ def main(args=None):
 
 if __name__ == '__main__':
     main()
+
+# Yanaşma/alma/bırakma video kayitlari yalnizca Engel Bildirimi kaydinda tutulur; diger panellerde ayri video paketi gosterilmez.
+SHOW_VIDEO_PACKAGE_OUTSIDE_ALERTS = False

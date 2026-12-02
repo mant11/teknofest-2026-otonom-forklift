@@ -28,3 +28,7 @@ steps:
   - {stage: 3, label: "Aşama 3: B İstasyonundan Alım",   action: "pickup",  station: "B",          expected_dropoff: "D", expected_rfid: "RFID-ST-B"}
   - {stage: 3, label: "Aşama 3: D İstasyonuna Bırakma",  action: "dropoff", station: "D",          expected_rfid: "RFID-ST-D"}
   - {stage: 3, label: "Aşama 3: Başlangıç Alanına Dönüş", action: "visit",  station: "START"}
+
+  - name: mission_3_pallet_A3
+    pallet: pallet_A3
+    enabled: true
