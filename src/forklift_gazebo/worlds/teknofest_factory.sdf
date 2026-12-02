@@ -111,16 +111,11 @@
           <material><ambient>0.45 0.45 0.48 1</ambient><diffuse>0.45 0.45 0.48 1</diffuse></material>
         </visual>
 
-        <!-- Başlangıç Bekleme ve Yükleme Alanı (-5.2, -2.15 / -3.65) -->
+        <!-- Başlangıç Bekleme Alanı (-5.2, -2.15) — Şartname uyumlu: başlangıçta yük/palet yok -->
         <visual name="start_zone_vis">
           <pose>-5.2 -2.15 0.002 0 0 0</pose>
           <geometry><box><size>1.4 1.5 0.002</size></box></geometry>
           <material><ambient>0.9 0.55 0.1 1</ambient><diffuse>0.9 0.55 0.1 1</diffuse></material>
-        </visual>
-        <visual name="start_load_pad_vis">
-          <pose>-5.2 -3.65 0.003 0 0 0</pose>
-          <geometry><box><size>0.80 0.80 0.002</size></box></geometry>
-          <material><ambient>0.95 0.75 0.15 1</ambient><diffuse>0.95 0.75 0.15 1</diffuse></material>
         </visual>
 
         <!-- Otomatik Şarj İstasyonu Alanı (-6.15, -2.15) -->
@@ -278,13 +273,11 @@
     </model>
 
     <!-- =================================================================== -->
-    <!-- 75 KG (50 KG YÜK + 25 KG PLATFORM) PALET MODELLERİ                  -->
-    <!-- pallet_START: Başlangıç yükleme alanı (-5.20, -3.65) -> İstasyon C  -->
-    <!-- pallet_B:     İstasyon B yükleme alanı (-3.60, 3.28) -> İstasyon D  -->
-    <!-- pallet_A3:    İstasyon A3 3. kutu yükleme alanı (-2.00, 3.28) -> İstasyon B2 (5.95, -1.00) -->
+    <!-- 75 KG (50 KG YÜK + 25 KG PLATFORM) PALET MODELLERİ (A, B, C)        -->
+    <!-- Her simülasyon başlangıcında A, B, C slotları rastgele dağıtılır.   -->
     <!-- =================================================================== -->
-    <model name="pallet_START">
-      <pose>-5.2 -3.65 0.0 0 0 1.570796</pose>
+    <model name="pallet_A">
+      <pose>-5.200 3.280 0.0 0 0 -1.570796</pose>
       <link name="pallet_link">
         <inertial>
           <pose>0 0 0.22 0 0 0</pose>
@@ -305,7 +298,7 @@
     </model>
 
     <model name="pallet_B">
-      <pose>-3.6 3.28 0.0 0 0 -1.570796</pose>
+      <pose>-3.600 3.280 0.0 0 0 -1.570796</pose>
       <link name="pallet_link">
         <inertial>
           <pose>0 0 0.22 0 0 0</pose>
@@ -325,8 +318,8 @@
       </link>
     </model>
 
-    <model name="pallet_A3">
-      <pose>-2.0 3.28 0.0 0 0 -1.570796</pose>
+    <model name="pallet_C">
+      <pose>-2.000 3.280 0.0 0 0 -1.570796</pose>
       <link name="pallet_link">
         <inertial>
           <pose>0 0 0.22 0 0 0</pose>
@@ -342,7 +335,7 @@
         <collision name="deck_col"><pose>0 0 0.0975 0 0 0</pose><geometry><box><size>0.60 0.70 0.025</size></box></geometry><surface><friction><ode><mu>2.5</mu><mu2>2.5</mu2></ode></friction></surface></collision>
         <visual name="deck_vis"><pose>0 0 0.0975 0 0 0</pose><geometry><box><size>0.60 0.70 0.025</size></box></geometry><material><ambient>0.62 0.44 0.24 1</ambient><diffuse>0.62 0.44 0.24 1</diffuse></material></visual>
         <collision name="box_col"><pose>0 0 0.29 0 0 0</pose><geometry><box><size>0.42 0.50 0.36</size></box></geometry></collision>
-        <visual name="box_vis"><pose>0 0 0.29 0 0 0</pose><geometry><box><size>0.42 0.50 0.36</size></box></geometry><material><ambient>0.25 0.45 0.75 1</ambient><diffuse>0.25 0.45 0.75 1</diffuse></material></visual>
+        <visual name="box_vis"><pose>0 0 0.29 0 0 0</pose><geometry><box><size>0.42 0.50 0.36</size></box></geometry><material><ambient>0.78 0.45 0.15 1</ambient><diffuse>0.78 0.45 0.15 1</diffuse></material></visual>
       </link>
     </model>
 

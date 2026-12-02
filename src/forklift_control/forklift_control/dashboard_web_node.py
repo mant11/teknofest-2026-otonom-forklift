@@ -311,7 +311,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   <!-- SOL: CANLI HARİTA -->
   <section class="card">
     <div class="card-hdr">
-      <span>Canlı Harita (/map), A-B-C-D İstasyonları ve RFID İşaretçileri</span>
+      <span>Canlı Harita (/map), Random A-F İstasyonları ve RFID İşaretçileri</span>
       <div class="map-tools">
         <label><input type="checkbox" id="chkMap" checked> /map</label>
         <label><input type="checkbox" id="chkScan" checked> LiDAR</label>
@@ -403,6 +403,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           <div class="kv"><span>Ceza Puanı</span><span id="kvPenalty" style="color:#4ade80">0 puan (Temiz)</span></div>
         </div>
         <div style="font-size:11px;color:#94a3b8" id="plcLast">Durum: Hazır</div>
+        <div style="font-size:11px;color:#7dd3fc;background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.25);border-radius:6px;padding:5px 7px" id="rfLayoutBox">Random A-F Atama: Yükleniyor...</div>
+        <div style="font-size:11px;color:#f0abfc;background:rgba(232,121,249,0.08);border:1px solid rgba(232,121,249,0.28);border-radius:6px;padding:5px 7px" id="rfDecisionBox">RF Hedef Kararı: Bekleniyor...</div>
       </div>
     </div>
 
@@ -564,26 +566,38 @@ function drawArenaOverlay(w, h) {
   rect(0.0, -1.0 + doorPos, 0.14, 1.56, doorPos > 0.5 ? 'rgba(34,197,94,0.65)' : 'rgba(239,68,68,0.85)', '#fca5a5', '');
 
   rect(-5.2, -2.15, 1.3, 1.4, 'rgba(249,115,22,0.16)', 'rgba(249,115,22,0.65)', 'START');
-  rect(-5.2, -3.65, 0.80, 0.80, 'rgba(245,158,11,0.22)', 'rgba(251,191,36,0.75)', 'YÜK-0');
   rect(-6.15, -2.15, 0.55, 0.80, 'rgba(34,197,94,0.16)', 'rgba(34,197,94,0.6)', 'ŞARJ');
 
+  // 1.50 m renkli şeritler
   rect(-5.2, 1.75, 0.08, 1.50, 'rgba(56,189,248,0.55)', null, '');
-  rect(-5.2, 3.28, 0.75, 0.75, 'rgba(59,130,246,0.22)', 'rgba(96,165,250,0.8)', 'A');
-
   rect(-3.6, 1.75, 0.08, 1.50, 'rgba(56,189,248,0.55)', null, '');
-  rect(-3.6, 3.28, 0.75, 0.75, 'rgba(59,130,246,0.22)', 'rgba(96,165,250,0.8)', 'B');
-
   rect(-2.0, 1.75, 0.08, 1.50, 'rgba(56,189,248,0.55)', null, '');
-  rect(-2.0, 3.28, 0.75, 0.75, 'rgba(59,130,246,0.22)', 'rgba(96,165,250,0.8)', 'A3');
-
   rect(4.45, 2.2, 1.50, 0.08, 'rgba(56,189,248,0.55)', null, '');
-  rect(5.95, 2.2, 0.75, 0.75, 'rgba(34,197,94,0.20)', 'rgba(74,222,128,0.8)', 'C');
-
   rect(4.45, -1.0, 1.50, 0.08, 'rgba(56,189,248,0.55)', null, '');
-  rect(5.95, -1.0, 0.75, 0.75, 'rgba(34,197,94,0.20)', 'rgba(74,222,128,0.8)', 'B2');
-
   rect(4.45, -3.2, 1.50, 0.08, 'rgba(56,189,248,0.55)', null, '');
-  rect(5.95, -3.2, 0.75, 0.75, 'rgba(34,197,94,0.20)', 'rgba(74,222,128,0.8)', 'D');
+
+  // Random A, B, C (alım) ve D, E, F (bırakma) istasyon etiketlerini gerçek atanmış konumlarında çiz
+  const stMap = (stateData && stateData.station_layout && stateData.station_layout.stations) ? stateData.station_layout.stations : null;
+  if (stMap) {
+    ['A', 'B', 'C'].forEach(name => {
+      const st = stMap[name];
+      if (!st) return;
+      const lbl = st.target_station ? `${name}→${st.target_station}` : name;
+      rect(st.pad_x, st.pad_y, 0.78, 0.78, 'rgba(59,130,246,0.24)', 'rgba(96,165,250,0.85)', lbl);
+    });
+    ['D', 'E', 'F'].forEach(name => {
+      const st = stMap[name];
+      if (!st) return;
+      rect(st.pad_x, st.pad_y, 0.78, 0.78, 'rgba(34,197,94,0.22)', 'rgba(74,222,128,0.85)', name);
+    });
+  } else {
+    rect(-5.2, 3.28, 0.75, 0.75, 'rgba(59,130,246,0.22)', 'rgba(96,165,250,0.8)', 'A');
+    rect(-3.6, 3.28, 0.75, 0.75, 'rgba(59,130,246,0.22)', 'rgba(96,165,250,0.8)', 'B');
+    rect(-2.0, 3.28, 0.75, 0.75, 'rgba(59,130,246,0.22)', 'rgba(96,165,250,0.8)', 'C');
+    rect(5.95, 2.2, 0.75, 0.75, 'rgba(34,197,94,0.20)', 'rgba(74,222,128,0.8)', 'D');
+    rect(5.95, -1.0, 0.75, 0.75, 'rgba(34,197,94,0.20)', 'rgba(74,222,128,0.8)', 'E');
+    rect(5.95, -3.2, 0.75, 0.75, 'rgba(34,197,94,0.20)', 'rgba(74,222,128,0.8)', 'F');
+  }
 }
 
 function renderCanvas() {
@@ -801,6 +815,16 @@ function updateUI(d) {
     : `${pen.total_penalty_points} puan (${(pen.events || []).length} olay)`;
   kvPen.style.color = pen.total_penalty_points === 0 ? '#4ade80' : '#f87171';
   document.getElementById('plcLast').textContent = `${d.last_plc_rx}`;
+
+  const lay = d.station_layout || {};
+  if (lay.summary) {
+    document.getElementById('rfLayoutBox').textContent = `Random A-F Atama: ${lay.summary}`;
+  }
+  const rfd = (d.rf_decision && d.rf_decision.latest) ? d.rf_decision.latest : null;
+  if (rfd) {
+    document.getElementById('rfDecisionBox').textContent =
+      `RF Hedef Kararı (${rfd.timestamp || '-'}): ${rfd.tag_id} | ${rfd.source_station} → ${rfd.resolved_target} — ${rfd.reason || ''}`;
+  }
 
   manualActive = !!d.manual_switch_active;
   document.getElementById('modeLbl').textContent = manualActive ? 'Mod: Manuel' : 'Mod: Otomatik';
@@ -1059,6 +1083,8 @@ class DashboardWebNode(Node):
         self.penalties = {'total_penalty_points': 0, 'counts': {}, 'events': []}
         self.electrical = {'voltage_v': 52.0, 'current_a': 2.4, 'power_w': 125.0, 'battery_pct': 100.0}
         self.stance_state = {'stance_mode': 'NORMAL', 'line_breakout': False, 'loop_recovery_count': 0}
+        self.station_layout = {}
+        self.rf_decision = {}
         self.map_payload = {'width': 0, 'height': 0, 'resolution': 0.05, 'origin_x': -8.0, 'origin_y': -5.5, 'data_b64': ''}
 
         latched_qos = QoSProfile(
@@ -1083,6 +1109,8 @@ class DashboardWebNode(Node):
         self.create_subscription(String, '/safety/warning_sound', self.warning_cb, 10)
         self.create_subscription(String, '/safety/penalties', self.penalties_cb, latched_qos)
         self.create_subscription(String, '/safety/stance_state', self.stance_cb, latched_qos)
+        self.create_subscription(String, '/mission/station_layout', self.station_layout_cb, latched_qos)
+        self.create_subscription(String, '/mission/rf_decision', self.rf_decision_cb, latched_qos)
         self.create_subscription(String, '/robot/electrical', self.electrical_cb, 10)
 
         self.pub_rfid_raw = self.create_publisher(String, '/rfid/raw_read', 10)
@@ -1263,6 +1291,22 @@ class DashboardWebNode(Node):
             data = json.loads(msg.data)
             with self.lock:
                 self.stance_state = data
+        except Exception:
+            pass
+
+    def station_layout_cb(self, msg: String):
+        try:
+            data = json.loads(msg.data)
+            with self.lock:
+                self.station_layout = data
+        except Exception:
+            pass
+
+    def rf_decision_cb(self, msg: String):
+        try:
+            data = json.loads(msg.data)
+            with self.lock:
+                self.rf_decision = data
         except Exception:
             pass
 
@@ -1496,6 +1540,8 @@ class DashboardWebNode(Node):
                 'penalties': dict(self.penalties),
                 'electrical': dict(self.electrical),
                 'stance_state': dict(self.stance_state),
+                'station_layout': dict(self.station_layout),
+                'rf_decision': dict(self.rf_decision),
             }
 
     def handle_control(self, data: dict):

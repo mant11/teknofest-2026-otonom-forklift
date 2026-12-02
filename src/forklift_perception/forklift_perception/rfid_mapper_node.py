@@ -107,6 +107,10 @@ class RfidMapperNode(Node):
     def _load_tag_catalog(self):
         cfg_path = self.rfid_config_file
         if not cfg_path:
+            runtime_rfid = os.path.expanduser('~/.forklift_runtime/active_rfid_tags.yaml')
+            if os.path.isfile(runtime_rfid):
+                cfg_path = runtime_rfid
+        if not cfg_path:
             try:
                 cfg_path = os.path.join(
                     get_package_share_directory('forklift_bringup'),
@@ -122,19 +126,20 @@ class RfidMapperNode(Node):
                     tid = str(item.get('tag_id', '')).strip()
                     if tid:
                         self.tag_catalog[tid] = dict(item)
+                self.get_logger().info(f'RFID kataloğu yüklendi: {cfg_path} ({len(self.tag_catalog)} etiket).')
                 return
             except Exception as exc:
                 self.get_logger().warn(f'RFID konfigürasyonu okunamadı ({cfg_path}): {exc}')
 
-        # Yedek varsayılan istasyon etiketleri
+        # Yedek varsayılan A-F istasyon etiketleri (şartname uyumlu, START_PICK yok)
         defaults = [
-            {'tag_id': 'RFID-ST-START', 'station': 'START_PICK', 'role': 'pickup', 'pallet': 'pallet_START', 'target_station': 'C',  'load_kg': 75.0, 'cargo_desc': '50 kg yük + 25 kg platform - pallet_START', 'x': -5.20, 'y': -2.87},
-            {'tag_id': 'RFID-ST-A',     'station': 'A',          'role': 'station', 'target_station': '',  'load_kg': 0.0,  'cargo_desc': 'İstasyon A', 'x': -5.20, 'y': 2.50},
-            {'tag_id': 'RFID-ST-B',     'station': 'B',          'role': 'pickup', 'pallet': 'pallet_B',     'target_station': 'D',  'load_kg': 75.0, 'cargo_desc': '50 kg yük + 25 kg platform - pallet_B', 'x': -3.60, 'y': 2.20},
-            {'tag_id': 'RFID-ST-A3',    'station': 'A3',         'role': 'pickup', 'pallet': 'pallet_A3',    'target_station': 'B2', 'load_kg': 75.0, 'cargo_desc': '50 kg yük + 25 kg platform - pallet_A3', 'x': -2.00, 'y': 2.50},
-            {'tag_id': 'RFID-ST-C',     'station': 'C',          'role': 'dropoff', 'target_station': 'C',  'load_kg': 0.0,  'cargo_desc': 'İstasyon C boşaltma', 'x': 5.20, 'y': 2.20},
-            {'tag_id': 'RFID-ST-B2',    'station': 'B2',         'role': 'dropoff', 'target_station': 'B2', 'load_kg': 0.0,  'cargo_desc': 'İstasyon B2 (pallet_A3) boşaltma', 'x': 5.20, 'y': -1.00},
-            {'tag_id': 'RFID-ST-D',     'station': 'D',          'role': 'dropoff', 'target_station': 'D',  'load_kg': 0.0,  'cargo_desc': 'İstasyon D boşaltma', 'x': 5.20, 'y': -3.20},
+            {'tag_id': 'RFID-START-DISPATCH', 'station': 'START', 'role': 'dispatch', 'target_station': 'A', 'next_pickup': 'A', 'load_kg': 0.0, 'cargo_desc': 'Başlangıç RF Yönlendirme -> İlk Yük Alımı: A', 'x': -5.20, 'y': -2.15},
+            {'tag_id': 'RFID-ST-A', 'station': 'A', 'role': 'pickup', 'pallet': 'pallet_A', 'target_station': 'D', 'next_pickup': 'B', 'load_kg': 75.0, 'cargo_desc': '75 kg (pallet_A) | RF Hedef: D', 'x': -5.20, 'y': 2.50},
+            {'tag_id': 'RFID-ST-B', 'station': 'B', 'role': 'pickup', 'pallet': 'pallet_B', 'target_station': 'E', 'next_pickup': 'C', 'load_kg': 75.0, 'cargo_desc': '75 kg (pallet_B) | RF Hedef: E', 'x': -3.60, 'y': 2.50},
+            {'tag_id': 'RFID-ST-C', 'station': 'C', 'role': 'pickup', 'pallet': 'pallet_C', 'target_station': 'F', 'next_pickup': 'START', 'load_kg': 75.0, 'cargo_desc': '75 kg (pallet_C) | RF Hedef: F', 'x': -2.00, 'y': 2.50},
+            {'tag_id': 'RFID-ST-D', 'station': 'D', 'role': 'dropoff', 'target_station': 'D', 'next_pickup': 'B', 'load_kg': 0.0, 'cargo_desc': 'İstasyon D boşaltma', 'x': 5.20, 'y': 2.20},
+            {'tag_id': 'RFID-ST-E', 'station': 'E', 'role': 'dropoff', 'target_station': 'E', 'next_pickup': 'C', 'load_kg': 0.0, 'cargo_desc': 'İstasyon E boşaltma', 'x': 5.20, 'y': -1.00},
+            {'tag_id': 'RFID-ST-F', 'station': 'F', 'role': 'dropoff', 'target_station': 'F', 'next_pickup': 'START', 'load_kg': 0.0, 'cargo_desc': 'İstasyon F boşaltma', 'x': 5.20, 'y': -3.20},
         ]
         for item in defaults:
             self.tag_catalog[item['tag_id']] = item
@@ -257,6 +262,7 @@ class RfidMapperNode(Node):
             station = str(meta.get('station', node_name))
             role = str(meta.get('role', 'test'))
             target_station = str(meta.get('target_station', ''))
+            next_pickup = str(meta.get('next_pickup', ''))
             load_kg = float(meta.get('load_kg', 0.0))
             cargo_desc = str(meta.get('cargo_desc', 'Harici/test etiketi'))
 
@@ -268,6 +274,7 @@ class RfidMapperNode(Node):
                 'station': station,
                 'role': role,
                 'target_station': target_station,
+                'next_pickup': next_pickup,
                 'load_kg': load_kg,
                 'cargo_desc': cargo_desc,
                 'active_node': node_name,

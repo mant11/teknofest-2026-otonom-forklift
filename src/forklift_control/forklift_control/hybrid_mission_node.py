@@ -36,6 +36,10 @@ from sensor_msgs.msg import Image, JointState
 from tf2_ros import TransformBroadcaster
 from forklift_interfaces.msg import QrDetection, RfidDetection, RobotStatus
 from forklift_interfaces.srv import PlcCommand, SetRoute
+from forklift_control.station_randomizer import (
+    format_layout_summary,
+    load_active_layout,
+)
 
 
 def normalize_angle(angle: float) -> float:
@@ -438,7 +442,7 @@ class HybridMissionNode(Node):
         RobotStatus.STATE_EMERGENCY_STOP: 'Acil stop devrede',
     }
 
-    RIGHT_ZONE_NODES = {'q6', 'D4', 'D5', 'q9', 'C', 'B1', 'q8', 'B2', 'D6', 'q7', 'D', 'B3'}
+    RIGHT_ZONE_NODES = {'q6', 'D4', 'D5', 'q9', 'q8', 'D6', 'q7', 'D', 'E', 'F', 'B1', 'B2', 'B3'}
 
     def __init__(self):
         super().__init__('hybrid_mission_node')
@@ -497,81 +501,9 @@ class HybridMissionNode(Node):
         self.obs_resume_dist = 0.68
         self.hard_stop_thresh = 0.28
 
-        # Fabrika topolojik düğüm ağı (A, B, C, D istasyonları + kapı koridoru)
-        self.nodes = {
-            'START':      (-5.20, -2.15,  1.570796),
-            'START_PICK': (-5.20, -2.87,  1.570796),
-            'CHARGER':    (-6.15, -2.15,  1.570796),
-            'q1':         (-5.20, -1.55,  1.570796),
-            'D1':         (-5.20, -1.00,  0.000000),
-            'D2':         (-3.60, -1.00,  0.000000),
-            'D3':         (-2.00, -1.00,  0.000000),
-            'q2':         (-5.20,  1.00, -1.570796),
-            'A':          (-5.20,  2.50, -1.570796),
-            'A1':         (-5.20,  2.50, -1.570796),
-            'q3':         (-3.60,  1.00, -1.570796),
-            'B_VISIT':    (-3.60,  1.90, -1.570796),
-            'B':          (-3.60,  2.50, -1.570796),
-            'A2':         (-3.60,  2.50, -1.570796),
-            'q4':         (-2.00,  1.00, -1.570796),
-            'A3':         (-2.00,  2.50, -1.570796),
-            'q5':         (-1.30, -1.00,  0.000000),
-            'q6':         ( 1.30, -1.00,  0.000000),
-            'D4':         ( 2.20, -1.00,  0.000000),
-            'D5':         ( 2.20,  2.20,  0.000000),
-            'q9':         ( 3.70,  2.20,  3.141593),
-            'C':          ( 5.20,  2.20,  3.141593),
-            'B1':         ( 5.20,  2.20,  3.141593),
-            'q8':         ( 3.70, -1.00,  3.141593),
-            'B2':         ( 5.20, -1.00,  3.141593),
-            'D6':         ( 2.20, -3.20,  0.000000),
-            'q7':         ( 3.70, -3.20,  3.141593),
-            'D':          ( 5.20, -3.20,  3.141593),
-            'B3':         ( 5.20, -3.20,  3.141593),
-        }
-
-        self.edges = {
-            'START':      ['q1', 'START_PICK', 'CHARGER'],
-            'START_PICK': ['START'],
-            'CHARGER':    ['START'],
-            'q1':         ['START', 'D1'],
-            'D1':         ['q1', 'q2', 'D2'],
-            'q2':         ['D1', 'A', 'A1'],
-            'A':          ['q2'],
-            'A1':         ['q2'],
-            'D2':         ['D1', 'q3', 'D3'],
-            'q3':         ['D2', 'B_VISIT', 'A2'],
-            'B_VISIT':    ['q3', 'B'],
-            'B':          ['B_VISIT'],
-            'A2':         ['q3'],
-            'D3':         ['D2', 'q4', 'q5'],
-            'q4':         ['D3', 'A3'],
-            'A3':         ['q4'],
-            'q5':         ['D3', 'q6'],
-            'q6':         ['q5', 'D4'],
-            'D4':         ['q6', 'D5', 'q8', 'D6'],
-            'D5':         ['D4', 'q9'],
-            'q9':         ['D5', 'C', 'B1'],
-            'C':          ['q9'],
-            'B1':         ['q9'],
-            'q8':         ['D4', 'B2'],
-            'B2':         ['q8'],
-            'D6':         ['D4', 'q7'],
-            'q7':         ['D6', 'D', 'B3'],
-            'D':          ['q7'],
-            'B3':         ['q7'],
-        }
-
-        # Çatal (-X) yönünde geri yanaşma yapılan hassas kollar
-        self.reverse_dock_segments = {
-            ('START', 'START_PICK'),
-            ('q2', 'A'), ('q2', 'A1'),
-            ('q3', 'B_VISIT'), ('B_VISIT', 'B'), ('q3', 'A2'),
-            ('q4', 'A3'),
-            ('q9', 'C'), ('q9', 'B1'),
-            ('q8', 'B2'),
-            ('q7', 'D'), ('q7', 'B3'),
-        }
+        # Her simülasyon açılışında rastgele üretilen A, B, C, D, E, F istasyon düzenini yükle
+        self.station_layout = load_active_layout()
+        self._build_topology_from_layout(self.station_layout)
 
         # Durum değişkenleri
         self.state_id = RobotStatus.STATE_IDLE
@@ -712,6 +644,21 @@ class HybridMissionNode(Node):
         self.last_rfid_tag = ''
         self.last_rfid_station = ''
         self.station_rfid_seen = {}
+        self.rf_target_by_station = {}
+        self.rf_next_pickup_by_station = {}
+        self.rf_decision_history = []
+        self.latest_rf_decision = {
+            'tag_id': '-',
+            'source_station': 'START',
+            'role': 'init',
+            'resolved_target': 'A',
+            'reason': 'Başlangıç: İlk yük alımı A istasyonundan planlandı (RF bekleniyor).',
+            'timestamp': time.strftime('%H:%M:%S'),
+        }
+        self.picked_stations = set()
+        self.delivered_stations = set()
+        self._slam_check_mono = 0.0
+        self._slam_toolbox_active = False
 
         self.plc_connected = False
         self.last_plc_tx = 'Hazır'
@@ -742,8 +689,12 @@ class HybridMissionNode(Node):
         self.pub_dropoff_chk = self.create_publisher(String, '/safety/dropoff_check', 10)
         self.pub_electrical = self.create_publisher(String, '/robot/electrical', 10)
         self.pub_stance = self.create_publisher(String, '/safety/stance_state', latched_qos)
+        self.pub_layout = self.create_publisher(String, '/mission/station_layout', latched_qos)
+        self.pub_rf_decision = self.create_publisher(String, '/mission/rf_decision', latched_qos)
         self.pub_cam_gate = self.create_publisher(Bool, '/camera/task_active', latched_qos)
         self.pub_cam_gate.publish(Bool(data=False))
+        self._publish_station_layout()
+        self._publish_rf_decision()
 
         # Abonelikler
         self.create_subscription(Odometry, '/localization/odom', self.loc_odom_cb, 20)
@@ -751,6 +702,7 @@ class HybridMissionNode(Node):
         self.create_subscription(JointState, '/joint_states', self.joint_state_cb, 20)
         self.create_subscription(QrDetection, '/perception/qr_detection', self.qr_cb, 10)
         self.create_subscription(RfidDetection, '/rfid/detection', self.rfid_cb, 20)
+        self.create_subscription(String, '/rfid/history_json', self.rfid_history_cb, latched_qos)
         self.create_subscription(Vector3, '/perception/line_error', self.line_cb, 10)
         self.create_subscription(Bool, '/safety/obstacle_stop', self.obstacle_cb, 10)
         self.create_subscription(Bool, '/safety/obstacle_slow', self.obstacle_slow_cb, 10)
@@ -782,44 +734,126 @@ class HybridMissionNode(Node):
             f'Görev ve navigasyon düğümü hazır (mod: {self.mission_mode}, '
             f'adım sayısı: {len(self.mission_steps)}, kapasite: {self.rated_payload_kg:.0f} kg).'
         )
+        self.get_logger().info(
+            f'[RANDOM A-F DÜZENİ] {format_layout_summary(self.station_layout)}'
+        )
+
+    def _build_topology_from_layout(self, layout: dict):
+        """Rastgele A, B, C (alım) ve D, E, F (bırakma) slotlarına göre düğüm ve kenar grafını kurar."""
+        stations = layout.get('stations', {})
+        self.nodes = {
+            'START':   (-5.20, -2.15,  1.570796),
+            'CHARGER': (-6.15, -2.15,  1.570796),
+            'q1':      (-5.20, -1.55,  1.570796),
+            'D1':      (-5.20, -1.00,  0.000000),
+            'D2':      (-3.60, -1.00,  0.000000),
+            'D3':      (-2.00, -1.00,  0.000000),
+            'q2':      (-5.20,  1.00, -1.570796),
+            'q3':      (-3.60,  1.00, -1.570796),
+            'q4':      (-2.00,  1.00, -1.570796),
+            'q5':      (-1.30, -1.00,  0.000000),
+            'q6':      ( 1.30, -1.00,  0.000000),
+            'D4':      ( 2.20, -1.00,  0.000000),
+            'D5':      ( 2.20,  2.20,  0.000000),
+            'q9':      ( 3.70,  2.20,  3.141593),
+            'q8':      ( 3.70, -1.00,  3.141593),
+            'D6':      ( 2.20, -3.20,  0.000000),
+            'q7':      ( 3.70, -3.20,  3.141593),
+            # Klasik legacy_plc uyumluluk takma adları
+            'A1':      (-5.20,  2.50, -1.570796),
+            'A2':      (-3.60,  2.50, -1.570796),
+            'A3':      (-2.00,  2.50, -1.570796),
+            'B1':      ( 5.20,  2.20,  3.141593),
+            'B2':      ( 5.20, -1.00,  3.141593),
+            'B3':      ( 5.20, -3.20,  3.141593),
+        }
+        self.edges = {
+            'START':   ['q1', 'CHARGER'],
+            'CHARGER': ['START'],
+            'q1':      ['START', 'D1'],
+            'D1':      ['q1', 'q2', 'D2'],
+            'q2':      ['D1', 'A1'],
+            'A1':      ['q2'],
+            'D2':      ['D1', 'q3', 'D3'],
+            'q3':      ['D2', 'A2'],
+            'A2':      ['q3'],
+            'D3':      ['D2', 'q4', 'q5'],
+            'q4':      ['D3', 'A3'],
+            'A3':      ['q4'],
+            'q5':      ['D3', 'q6'],
+            'q6':      ['q5', 'D4'],
+            'D4':      ['q6', 'D5', 'q8', 'D6'],
+            'D5':      ['D4', 'q9'],
+            'q9':      ['D5', 'B1'],
+            'B1':      ['q9'],
+            'q8':      ['D4', 'B2'],
+            'B2':      ['q8'],
+            'D6':      ['D4', 'q7'],
+            'q7':      ['D6', 'B3'],
+            'B3':      ['q7'],
+        }
+        self.reverse_dock_segments = {
+            ('q2', 'A1'), ('q3', 'A2'), ('q4', 'A3'),
+            ('q9', 'B1'), ('q8', 'B2'), ('q7', 'B3'),
+        }
+
+        for st_name in ('A', 'B', 'C', 'D', 'E', 'F'):
+            st = stations.get(st_name)
+            if not st:
+                continue
+            qr = str(st['qr'])
+            self.nodes[st_name] = (float(st['dock_x']), float(st['dock_y']), float(st['dock_yaw']))
+            self.edges.setdefault(qr, []).append(st_name)
+            self.edges[st_name] = [qr]
+            self.reverse_dock_segments.add((qr, st_name))
+
+    def _publish_station_layout(self):
+        payload = dict(self.station_layout)
+        payload['summary'] = format_layout_summary(self.station_layout)
+        self.pub_layout.publish(String(data=json.dumps(payload, ensure_ascii=False)))
+
+    def _publish_rf_decision(self):
+        payload = {
+            'latest': dict(self.latest_rf_decision),
+            'rf_targets': dict(self.rf_target_by_station),
+            'picked': sorted(list(self.picked_stations)),
+            'delivered': sorted(list(self.delivered_stations)),
+            'history': list(self.rf_decision_history[-12:]),
+        }
+        self.pub_rf_decision.publish(String(data=json.dumps(payload, ensure_ascii=False)))
+
+    def _record_rf_decision(self, tag_id: str, source_station: str, role: str, resolved_target: str, reason: str):
+        entry = {
+            'tag_id': str(tag_id or '-'),
+            'source_station': str(source_station or '-'),
+            'role': str(role or '-'),
+            'resolved_target': str(resolved_target or '-'),
+            'reason': str(reason or ''),
+            'timestamp': time.strftime('%H:%M:%S'),
+        }
+        self.latest_rf_decision = entry
+        self.rf_decision_history.append(entry)
+        if len(self.rf_decision_history) > 25:
+            self.rf_decision_history = self.rf_decision_history[-25:]
+        self.get_logger().info(
+            f'[RF HEDEF KARARI] Tag={entry["tag_id"]} | İstasyon={entry["source_station"]} ({entry["role"]}) '
+            f'-> Hedef={entry["resolved_target"]} | {entry["reason"]}'
+        )
+        self._publish_rf_decision()
 
     def _normalize_mission_steps(self, raw_steps):
-        """YAML/JSON görev adımlarını doğrular, pasif adımları eler ve pallet_A3 kısayollarını eksiksiz açar."""
+        """YAML/JSON görev adımlarını doğrular; şartname dışı START_PICK adımlarını eler, RF_TARGET desteğini korur."""
         normalized = []
         for raw in (raw_steps or []):
             if not isinstance(raw, dict):
                 continue
             if raw.get('enabled', True) is False:
                 continue
-            if 'station' not in raw and str(raw.get('pallet', '')).strip() == 'pallet_A3':
-                normalized.extend([
-                    {
-                        'stage': 4,
-                        'label': 'Aşama 4: A3 (pallet_A3) Yük Alımı',
-                        'action': 'pickup',
-                        'station': 'A3',
-                        'pallet': 'pallet_A3',
-                        'expected_dropoff': 'B2',
-                        'expected_rfid': 'RFID-ST-A3',
-                    },
-                    {
-                        'stage': 4,
-                        'label': 'Aşama 4: B2 İstasyonuna Bırakma',
-                        'action': 'dropoff',
-                        'station': 'B2',
-                        'pallet': 'pallet_A3',
-                        'expected_rfid': 'RFID-ST-B2',
-                    },
-                    {
-                        'stage': 4,
-                        'label': 'Aşama 4: Başlangıç Alanına Dönüş',
-                        'action': 'visit',
-                        'station': 'START',
-                    },
-                ])
-                continue
             st = str(raw.get('station', '')).strip()
-            if st not in self.nodes:
+            if st == 'START_PICK':
+                self.get_logger().warn('Şartname dışı START_PICK adımı atlandı (ilk alım A istasyonundan yapılır).')
+                continue
+            if st != 'RF_TARGET' and st not in self.nodes:
                 self.get_logger().warn(f'Geçersiz istasyon adımı atlandı: {raw}')
                 continue
             normalized.append(dict(raw))
@@ -849,19 +883,13 @@ class HybridMissionNode(Node):
                 self.get_logger().warn(f'Görev konfigürasyonu okunamadı ({cfg_path}): {exc}')
 
         self.mission_steps = [
-            {'stage': 1, 'label': 'Aşama 1: A Ziyareti', 'action': 'visit', 'station': 'A'},
-            {'stage': 1, 'label': 'Aşama 1: B Ziyareti', 'action': 'visit', 'station': 'B_VISIT'},
-            {'stage': 1, 'label': 'Aşama 1: C Ziyareti', 'action': 'visit', 'station': 'C'},
-            {'stage': 1, 'label': 'Aşama 1: D Ziyareti', 'action': 'visit', 'station': 'D'},
-            {'stage': 1, 'label': 'Aşama 1: Başlangıç Dönüşü', 'action': 'visit', 'station': 'START'},
-            {'stage': 2, 'label': 'Aşama 2: Başlangıçtan Yük Al', 'action': 'pickup', 'station': 'START_PICK', 'pallet': 'pallet_START', 'expected_dropoff': 'C', 'expected_rfid': 'RFID-ST-START'},
-            {'stage': 2, 'label': 'Aşama 2: A Üzerinden Geçiş', 'action': 'visit', 'station': 'A'},
-            {'stage': 2, 'label': 'Aşama 2: C Noktasına Bırak', 'action': 'dropoff', 'station': 'C', 'pallet': 'pallet_START', 'expected_rfid': 'RFID-ST-C'},
-            {'stage': 3, 'label': 'Aşama 3: B Noktasından Al', 'action': 'pickup', 'station': 'B', 'pallet': 'pallet_B', 'expected_dropoff': 'D', 'expected_rfid': 'RFID-ST-B'},
-            {'stage': 3, 'label': 'Aşama 3: D Noktasına Bırak', 'action': 'dropoff', 'station': 'D', 'pallet': 'pallet_B', 'expected_rfid': 'RFID-ST-D'},
-            {'stage': 4, 'label': 'Aşama 4: A3 (pallet_A3) Yük Alımı', 'action': 'pickup', 'station': 'A3', 'pallet': 'pallet_A3', 'expected_dropoff': 'B2', 'expected_rfid': 'RFID-ST-A3'},
-            {'stage': 4, 'label': 'Aşama 4: B2 İstasyonuna Bırakma', 'action': 'dropoff', 'station': 'B2', 'pallet': 'pallet_A3', 'expected_rfid': 'RFID-ST-B2'},
-            {'stage': 4, 'label': 'Aşama 4: Başlangıç Dönüşü', 'action': 'visit', 'station': 'START'},
+            {'stage': 1, 'label': '1. Yük: A İstasyonundan Alım (RF Okuma)', 'action': 'pickup',  'station': 'A',         'pallet': 'pallet_A', 'expected_rfid': 'RFID-ST-A', 'rf_resolve_dropoff': True},
+            {'stage': 1, 'label': '1. Yük: RF Hedefine Doğrudan Teslimat',   'action': 'dropoff', 'station': 'RF_TARGET', 'pallet': 'pallet_A'},
+            {'stage': 2, 'label': '2. Yük: B İstasyonundan Alım (RF Okuma)', 'action': 'pickup',  'station': 'B',         'pallet': 'pallet_B', 'expected_rfid': 'RFID-ST-B', 'rf_resolve_dropoff': True},
+            {'stage': 2, 'label': '2. Yük: RF Hedefine Doğrudan Teslimat',   'action': 'dropoff', 'station': 'RF_TARGET', 'pallet': 'pallet_B'},
+            {'stage': 3, 'label': '3. Yük: C İstasyonundan Alım (RF Okuma)', 'action': 'pickup',  'station': 'C',         'pallet': 'pallet_C', 'expected_rfid': 'RFID-ST-C', 'rf_resolve_dropoff': True},
+            {'stage': 3, 'label': '3. Yük: RF Hedefine Doğrudan Teslimat',   'action': 'dropoff', 'station': 'RF_TARGET', 'pallet': 'pallet_C'},
+            {'stage': 4, 'label': 'Görev Sonu: Başlangıç Alanına Dönüş',     'action': 'visit',   'station': 'START'},
         ]
 
     def set_sequence_cb(self, msg: String):
@@ -910,6 +938,8 @@ class HybridMissionNode(Node):
         self.route_index = 1 if len(route) > 1 else 0
         self.segment_start_xy = (self.robot_x, self.robot_y)
         self.goal_yaw_override = final_yaw
+        self.line_alignment_breakout_active = False
+        self._reset_loop_tracker()
         self.publish_ros_path(route)
         self.get_logger().info(f'Rota planlandı ({start_node} -> {goal_node}): {" -> ".join(route)}')
 
@@ -980,23 +1010,28 @@ class HybridMissionNode(Node):
             self.robot_y = self.spawn_y + ox * s + oy * c
             self.robot_yaw = normalize_angle(self.spawn_yaw + oyaw)
 
-        if self.publish_map_odom_tf and 'slam_toolbox' not in self.get_node_names():
-            dyaw = normalize_angle(self.robot_yaw - oyaw)
-            cd = math.cos(dyaw)
-            sd = math.sin(dyaw)
-            tx = self.robot_x - (ox * cd - oy * sd)
-            ty = self.robot_y - (ox * sd + oy * cd)
+        if self.publish_map_odom_tf:
+            now_tf = time.monotonic()
+            if (now_tf - self._slam_check_mono) >= 2.0:
+                self._slam_check_mono = now_tf
+                self._slam_toolbox_active = ('slam_toolbox' in self.get_node_names())
+            if not self._slam_toolbox_active:
+                dyaw = normalize_angle(self.robot_yaw - oyaw)
+                cd = math.cos(dyaw)
+                sd = math.sin(dyaw)
+                tx = self.robot_x - (ox * cd - oy * sd)
+                ty = self.robot_y - (ox * sd + oy * cd)
 
-            t = TransformStamped()
-            t.header.stamp = self.get_clock().now().to_msg()
-            t.header.frame_id = 'map'
-            t.child_frame_id = 'odom'
-            t.transform.translation.x = tx
-            t.transform.translation.y = ty
-            t.transform.translation.z = 0.0
-            t.transform.rotation.z = math.sin(dyaw * 0.5)
-            t.transform.rotation.w = math.cos(dyaw * 0.5)
-            self.tf_broadcaster.sendTransform(t)
+                t = TransformStamped()
+                t.header.stamp = self.get_clock().now().to_msg()
+                t.header.frame_id = 'map'
+                t.child_frame_id = 'odom'
+                t.transform.translation.x = tx
+                t.transform.translation.y = ty
+                t.transform.translation.z = 0.0
+                t.transform.rotation.z = math.sin(dyaw * 0.5)
+                t.transform.rotation.w = math.cos(dyaw * 0.5)
+                self.tf_broadcaster.sendTransform(t)
 
     def qr_cb(self, msg: QrDetection):
         if msg.qr_id != self.last_qr_id:
@@ -1010,8 +1045,54 @@ class HybridMissionNode(Node):
     def rfid_cb(self, msg: RfidDetection):
         self.last_rfid_tag = msg.tag_id
         self.last_rfid_station = msg.active_node
-        if msg.active_node:
-            self.station_rfid_seen[msg.active_node] = msg.tag_id
+        st_name = str(msg.active_node or '').strip()
+        if st_name:
+            self.station_rfid_seen[st_name] = msg.tag_id
+
+        # RF verisindeki role:target_station bilgisini çözümle (ör. dispatch:A, pickup:E, dropoff:E)
+        task_str = str(msg.active_task or '').strip()
+        if ':' in task_str:
+            role, tgt = [p.strip() for p in task_str.split(':', 1)]
+            if tgt and tgt in self.nodes:
+                if role == 'dispatch' and st_name == 'START':
+                    self.rf_target_by_station['START'] = tgt
+                    self._record_rf_decision(
+                        msg.tag_id, 'START', 'dispatch', tgt,
+                        f'Başlangıç RF verisi ilk yük alımını {tgt} istasyonu olarak belirledi.'
+                    )
+                elif role == 'pickup' and st_name in ('A', 'B', 'C'):
+                    self.rf_target_by_station[st_name] = tgt
+                    slot_info = self.station_layout.get('stations', {}).get(tgt, {})
+                    slot_lbl = slot_info.get('slot', '-')
+                    self._record_rf_decision(
+                        msg.tag_id, st_name, 'pickup', tgt,
+                        f'{st_name} istasyonundan okunan RF verisine göre bırakma hedefi: {tgt} ({slot_lbl}).'
+                    )
+                elif role == 'dropoff' and st_name in ('D', 'E', 'F'):
+                    nxt = self.rf_next_pickup_by_station.get(
+                        st_name,
+                        self.station_layout.get('stations', {}).get(st_name, {}).get('next_pickup', 'START')
+                    )
+                    self._record_rf_decision(
+                        msg.tag_id, st_name, 'dropoff', nxt,
+                        f'{st_name} bırakma RF doğrulandı -> sonraki hedef: {nxt}.'
+                    )
+
+    def rfid_history_cb(self, msg: String):
+        """RFID katalog ve okuma geçmişinden hedef bırakma/sonraki alım bilgisini senkron tutar."""
+        try:
+            data = json.loads(msg.data)
+            for item in (data.get('tags') or []):
+                st = str(item.get('station', '')).strip()
+                tgt = str(item.get('target_station', '')).strip()
+                nxt = str(item.get('next_pickup', '')).strip()
+                role = str(item.get('role', '')).strip()
+                if st and tgt and tgt in self.nodes and role in ('pickup', 'dispatch'):
+                    self.rf_target_by_station[st] = tgt
+                if st and nxt and nxt in self.nodes:
+                    self.rf_next_pickup_by_station[st] = nxt
+        except Exception:
+            pass
 
     def line_cb(self, msg: Vector3):
         self.line_lat_err = msg.x
@@ -1366,7 +1447,10 @@ class HybridMissionNode(Node):
             self.plc_req_start_time = time.monotonic()
             self.load_delivered_flag = False
             self.pending_plc_future = None
+            self.picked_stations.clear()
+            self.delivered_stations.clear()
             if self.mission_mode == 'advanced_abcd':
+                self._load_advanced_mission_config()
                 self.step_index = 0
                 self.phase = 'ADV_NEXT_STEP'
             else:
@@ -2488,15 +2572,41 @@ class HybridMissionNode(Node):
             self.active_step = self.mission_steps[self.step_index]
             st_name = str(self.active_step.get('station', 'START'))
             action = str(self.active_step.get('action', 'visit'))
+
+            # Yük alındıktan sonra aynı alım istasyonuna geri dönme/döngü koruması
+            if action == 'pickup' and st_name in self.picked_stations:
+                self.get_logger().warn(f'{st_name} istasyonu zaten alındı; tekrar dönüş engellendi, sonraki adıma geçiliyor.')
+                self.step_index += 1
+                return
+
+            # RF dinamik hedef çözümleme (dropoff station == 'RF_TARGET')
+            if action == 'dropoff' and (st_name == 'RF_TARGET' or st_name not in self.nodes):
+                src_st = self.pickup_target or self.current_node
+                resolved = (
+                    self.expected_dropoff_station
+                    or self.rf_target_by_station.get(src_st)
+                    or self.station_layout.get('assignments', {}).get(src_st, 'D')
+                )
+                st_name = resolved
+                self.active_step = dict(self.active_step)
+                self.active_step['station'] = st_name
+                self.active_step['expected_rfid'] = f'RFID-ST-{st_name}'
+                self.active_step['label'] = f'RF Hedefi: {src_st} -> {st_name} Doğrudan Teslimat'
+                self.mission_steps[self.step_index] = self.active_step
+
             label = str(self.active_step.get('label', f'{action}:{st_name}'))
 
             if action == 'pickup':
                 self.pickup_target = st_name
-                self.dropoff_target = str(self.active_step.get('expected_dropoff', ''))
+                self.dropoff_target = self.rf_target_by_station.get(
+                    st_name,
+                    str(self.active_step.get('expected_dropoff', self.station_layout.get('assignments', {}).get(st_name, '')))
+                )
                 self.expected_dropoff_station = self.dropoff_target
                 self.mission_start_time = time.monotonic()
             elif action == 'dropoff':
                 self.dropoff_target = st_name
+                self.expected_dropoff_station = st_name
             else:
                 if not self.is_loaded:
                     self.pickup_target = st_name
@@ -2593,9 +2703,23 @@ class HybridMissionNode(Node):
             self.phase_timer += self.control_dt
             if (self.fork_pos >= 0.135 and self.phase_timer >= 0.85) or self.phase_timer >= 4.5:
                 self.is_loaded = True
-                self.carried_rfid_tag = self.last_rfid_tag
+                src_st = str((self.active_step or {}).get('station', self.current_node))
+                self.picked_stations.add(src_st)
+                self.carried_rfid_tag = self.station_rfid_seen.get(src_st, self.last_rfid_tag)
+
+                # RF okuyucudan gelen veriye göre bırakma hedefini (D/E/F) dinamik belirle
+                rf_tgt = self.rf_target_by_station.get(src_st)
+                if not rf_tgt or rf_tgt not in self.nodes:
+                    rf_tgt = self.station_layout.get('assignments', {}).get(src_st, 'D')
+                    self._record_rf_decision(
+                        self.carried_rfid_tag or f'RFID-ST-{src_st}', src_st, 'pickup', rf_tgt,
+                        f'{src_st} istasyonu RF/layout eşleşmesiyle doğrudan hedef: {rf_tgt}.'
+                    )
+                self.expected_dropoff_station = rf_tgt
+                self.dropoff_target = rf_tgt
                 self.get_logger().info(
-                    f'Yük kaldırıldı (çatal: {self.fork_pos*100:.1f} cm, hedef: {self.expected_dropoff_station}).'
+                    f'Yük kaldırıldı ({src_st}, çatal: {self.fork_pos*100:.1f} cm) -> '
+                    f'RF hedef bırakma istasyonu: {rf_tgt} (geri dönüş yok, doğrudan hedefe ilerleniyor).'
                 )
                 self.step_index += 1
                 self.phase = 'ADV_NEXT_STEP'
@@ -2609,15 +2733,18 @@ class HybridMissionNode(Node):
                 self.is_loaded = False
                 self.load_delivered_flag = True
                 self.completed_missions += 1
+                drop_st = str((self.active_step or {}).get('station', self.current_node))
+                self.delivered_stations.add(drop_st)
                 self.expected_dropoff_station = ''
                 self.carried_rfid_tag = ''
                 self.send_plc_request(
                     'LOAD_DELIVERED',
-                    payload=f'{self.pickup_target}->{self.dropoff_target or self.current_node}',
+                    payload=f'{self.pickup_target}->{drop_st}',
                 )
                 self.pending_plc_future = None
+                self._publish_rf_decision()
                 self.get_logger().info(
-                    f'Yük indirildi (çatal: {self.fork_pos*100:.1f} cm, tamamlanan teslimat: {self.completed_missions}).'
+                    f'Yük indirildi ({drop_st}, çatal: {self.fork_pos*100:.1f} cm, tamamlanan teslimat: {self.completed_missions}/3).'
                 )
                 self.step_index += 1
                 self.phase = 'ADV_NEXT_STEP'

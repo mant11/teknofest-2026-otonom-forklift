@@ -316,7 +316,8 @@
     <origin xyz="0 0 0" rpy="${-pi/2.0} 0 ${-pi/2.0}"/>
   </joint>
 
-  <!-- İleri bakan engel görüntüleme kamerası -->
+  <!-- Gövde üstünde ve ileri bakan kamera (şasi tavanı z_base=0.37 üzerinde z_base=0.39,
+       LiDAR tarama düzlemi z_base=0.445 altında) -->
   <link name="front_camera_link">
     <visual>
       <geometry>
@@ -332,7 +333,7 @@
   <joint name="front_camera_joint" type="fixed">
     <parent link="base_link"/>
     <child link="front_camera_link"/>
-    <origin xyz="${chassis_len/2.0 + 0.01} 0 0.30" rpy="0 0.08 0"/>
+    <origin xyz="${chassis_len/2.0 - 0.04} 0 0.39" rpy="0 0.10 0"/>
   </joint>
 
   <link name="front_camera_optical_frame"/>

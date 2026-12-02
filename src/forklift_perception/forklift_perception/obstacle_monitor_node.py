@@ -81,6 +81,7 @@ class ObstacleMonitorNode(Node):
         self.obstacle_active = False
         self.slow_active = False
         self.current_vx = 0.0
+        self.last_motion_dir = 1  # +1 ileri, -1 geri (geri engelde durunca yön hafızası korunur)
         self.is_loaded = False
         self.fork_pos_m = 0.0
         self.scan_received = False
@@ -118,7 +119,12 @@ class ObstacleMonitorNode(Node):
         )
 
     def cmd_cb(self, msg: Twist):
-        self.current_vx = float(msg.linear.x)
+        vx = float(msg.linear.x)
+        self.current_vx = vx
+        if vx < -0.02:
+            self.last_motion_dir = -1
+        elif vx > 0.02:
+            self.last_motion_dir = 1
 
     def status_cb(self, msg: RobotStatus):
         self.is_loaded = bool(msg.is_loaded)
@@ -193,7 +199,7 @@ class ObstacleMonitorNode(Node):
         closest_range = 15.0
         closest_angle = 0.0
 
-        checking_reverse = (self.current_vx < -0.02) and (not self.is_loaded)
+        checking_reverse = ((self.current_vx < -0.02) or (abs(self.current_vx) <= 0.02 and self.last_motion_dir < 0 and self.obstacle_active)) and (not self.is_loaded)
 
         left_min_rad = math.radians(38.0)
         left_max_rad = math.radians(110.0)

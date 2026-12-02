@@ -12,6 +12,11 @@ from launch.actions import IncludeLaunchDescription, RegisterEventHandler, Timer
 from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_ros.actions import Node
+from forklift_control.station_randomizer import (
+    ACTIVE_WORLD_SDF_PATH,
+    format_layout_summary,
+    generate_and_write_random_layout,
+)
 
 
 def generate_launch_description():
@@ -22,7 +27,10 @@ def generate_launch_description():
     xacro_file = os.path.join(pkg_desc, 'urdf', 'forklift.urdf.xacro')
     robot_description_raw = xacro.process_file(xacro_file).toxml()
 
-    world_file = os.path.join(pkg_gz, 'worlds', 'teknofest_factory.sdf')
+    template_world_file = os.path.join(pkg_gz, 'worlds', 'teknofest_factory.sdf')
+    layout = generate_and_write_random_layout(template_sdf_path=template_world_file)
+    world_file = ACTIVE_WORLD_SDF_PATH if os.path.isfile(ACTIVE_WORLD_SDF_PATH) else template_world_file
+    print(f'[SIM_BRINGUP] Rastgele A-F istasyon ataması oluşturuldu: {format_layout_summary(layout)}')
     bridge_config = os.path.join(pkg_gz, 'config', 'ros_gz_bridge.yaml')
 
     # 1) Gazebo Fortress (Ignition Gazebo) Başlatma
