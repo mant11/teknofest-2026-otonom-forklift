@@ -48,6 +48,43 @@ hybrid_mission_node:
     low_battery_threshold: 20.0
     plc_timeout_sec: 5.0
 
+live_map_builder_node:
+  ros__parameters:
+    use_sim_time: true
+    map_resolution: 0.05
+    map_origin_x: -8.0
+    map_origin_y: -5.5
+    map_width_m: 16.0
+    map_height_m: 11.0
+    lidar_offset_x: 0.20
+    min_valid_range_m: 0.18
+    max_valid_range_m: 14.5
+    spawn_x: -5.2
+    spawn_y: -3.0
+    spawn_yaw: 1.57079632679
+    trail_min_step_m: 0.08
+
+rfid_mapper_node:
+  ros__parameters:
+    use_sim_time: true
+    enable_sim_rfid_tags: true
+    sim_read_radius_m: 0.38
+    sim_cooldown_sec: 18.0
+    serial_port: ""
+    serial_baud: 9600
+    spawn_x: -5.2
+    spawn_y: -3.0
+    spawn_yaw: 1.57079632679
+
+dashboard_web_node:
+  ros__parameters:
+    use_sim_time: true
+    web_host: "0.0.0.0"
+    web_port: 8085
+    spawn_x: -5.2
+    spawn_y: -3.0
+    spawn_yaw: 1.57079632679
+
 slam_toolbox:
   ros__parameters:
     use_sim_time: true

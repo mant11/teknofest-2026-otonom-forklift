@@ -33,10 +33,22 @@ Visualization Manager:
       Topic:
         Value: /map
     - Class: rviz_default_plugins/Path
+      Color: 56; 189; 248
       Enabled: true
       Name: ActiveRoute
       Topic:
         Value: /mission/active_path
+    - Class: rviz_default_plugins/Path
+      Color: 249; 115; 22
+      Enabled: true
+      Name: RobotTrail
+      Topic:
+        Value: /mission/robot_trail
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: RfidMarkers
+      Topic:
+        Value: /rfid/markers
   Global Options:
     Fixed Frame: map
     Frame Rate: 30

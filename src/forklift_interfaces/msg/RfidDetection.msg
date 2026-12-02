@@ -1,0 +1,9 @@
+std_msgs/Header header
+string tag_id
+string reader_source
+string active_node
+string active_task
+float64 map_x
+float64 map_y
+float64 map_yaw
+float64 read_time_sec

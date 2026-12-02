@@ -350,8 +350,8 @@ class HybridMissionNode(Node):
             self.robot_y = self.spawn_y + ox * s + oy * c
             self.robot_yaw = normalize_angle(self.spawn_yaw + oyaw)
 
-        # slam_toolbox aktif değilken map -> odom TF yayınla (sürüklenme düzeltmeli!)
-        if self.publish_map_odom_tf and self.count_publishers('/map') == 0:
+        # slam_toolbox aktif değilken map -> odom TF yayınla (live_map_builder_node /map yayınlarken TF sürer)
+        if self.publish_map_odom_tf and 'slam_toolbox' not in self.get_node_names():
             dyaw = normalize_angle(self.robot_yaw - oyaw)
             cd = math.cos(dyaw)
             sd = math.sin(dyaw)
@@ -894,6 +894,7 @@ class HybridMissionNode(Node):
             self.stop_robot()
             self.phase_timer += self.control_dt
             if self.phase_timer >= self.next_mission_delay_sec:
+                self.mission_start_time = time.monotonic()
                 self.plc_req_start_time = time.monotonic()
                 self.pending_plc_future = None
                 self.phase = 'REQUEST_PLC_TASK'

@@ -21,6 +21,7 @@ setup(
             'plc_server_sim_node = forklift_control.plc_server_sim_node:main',
             'hybrid_mission_node = forklift_control.hybrid_mission_node:main',
             'operator_gui_node = forklift_control.operator_gui_node:main',
+            'dashboard_web_node = forklift_control.dashboard_web_node:main',
         ],
     },
 )

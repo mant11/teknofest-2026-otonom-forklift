@@ -20,6 +20,8 @@ setup(
         'console_scripts': [
             'qr_and_line_node = forklift_perception.qr_and_line_node:main',
             'obstacle_monitor_node = forklift_perception.obstacle_monitor_node:main',
+            'live_map_builder_node = forklift_perception.live_map_builder_node:main',
+            'rfid_mapper_node = forklift_perception.rfid_mapper_node:main',
         ],
     },
 )

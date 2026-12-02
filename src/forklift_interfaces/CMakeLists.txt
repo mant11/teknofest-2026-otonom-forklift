@@ -13,6 +13,7 @@ find_package(rosidl_default_generators REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/RobotStatus.msg"
   "msg/QrDetection.msg"
+  "msg/RfidDetection.msg"
   "srv/PlcCommand.srv"
   "srv/SetRoute.srv"
   DEPENDENCIES std_msgs geometry_msgs
