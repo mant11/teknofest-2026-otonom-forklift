@@ -16,7 +16,7 @@
   <xacro:property name="wheel_sep" value="0.62"/>       <!-- Toplam genişlik 0.66 m <= 0.70 m -->
 
   <xacro:property name="fork_len" value="0.60"/>        <!-- <= 0.65 m (Şekil-3 sınırı) -->
-  <xacro:property name="fork_width" value="0.08"/>      <!-- 80 mm < 200 mm palet cep genişliği -->
+  <xacro:property name="fork_width" value="0.07"/>      <!-- 70 mm < 200 mm palet cep genişliği -->
   <xacro:property name="fork_thick" value="0.025"/>     <!-- 25 mm < 85 mm palet alt boşluğu -->
   <xacro:property name="fork_center_y" value="0.15"/>   <!-- Palet cepleri: +/- 150 mm -->
 
@@ -81,12 +81,12 @@
                               ox="0.05" oy="0.0" oz="${chassis_height/2.0 - wheel_radius + ground_clearance}"/>
   </link>
 
-  <!-- Asansör Dikmeleri (Mast) - Maksimum Yükseklik <= 0.60 m -->
+  <!-- Asansör Dikmeleri (Mast) - Maksimum Yükseklik <= 0.60 m (x_base: [-0.430, -0.400], fork_link [-0.465, -0.435] ile 5mm boşluk) -->
   <link name="mast_link">
     <visual>
       <origin xyz="0 -0.15 0" rpy="0 0 0"/>
       <geometry>
-        <box size="0.05 0.05 0.48"/>
+        <box size="0.03 0.05 0.48"/>
       </geometry>
       <material name="dark_grey">
         <color rgba="0.2 0.2 0.2 1.0"/>
@@ -95,7 +95,7 @@
     <visual>
       <origin xyz="0 0.15 0" rpy="0 0 0"/>
       <geometry>
-        <box size="0.05 0.05 0.48"/>
+        <box size="0.03 0.05 0.48"/>
       </geometry>
       <material name="dark_grey">
         <color rgba="0.2 0.2 0.2 1.0"/>
@@ -104,16 +104,16 @@
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
-        <box size="0.05 0.36 0.48"/>
+        <box size="0.03 0.36 0.48"/>
       </geometry>
     </collision>
-    <xacro:box_inertia_origin m="4.0" x="0.05" y="0.36" z="0.48" ox="0" oy="0" oz="0"/>
+    <xacro:box_inertia_origin m="4.0" x="0.03" y="0.36" z="0.48" ox="0" oy="0" oz="0"/>
   </link>
 
   <joint name="mast_joint" type="fixed">
     <parent link="base_link"/>
     <child link="mast_link"/>
-    <origin xyz="${-chassis_len/2.0 - 0.025} 0 0.19" rpy="0 0 0"/>
+    <origin xyz="${-chassis_len/2.0 - 0.015} 0 0.19" rpy="0 0 0"/>
   </joint>
 
   <!-- ========================================================================= -->
@@ -180,8 +180,8 @@
     <child link="fork_link"/>
     <origin xyz="${-chassis_len/2.0 - 0.05} 0 ${-wheel_radius + 0.045}" rpy="0 0 0"/>
     <axis xyz="0 0 1"/>
-    <limit lower="0.0" upper="0.18" effort="800.0" velocity="0.15"/>
-    <dynamics damping="40.0" friction="5.0"/>
+    <limit lower="0.0" upper="0.18" effort="800.0" velocity="0.20"/>
+    <dynamics damping="35.0" friction="0.5"/>
   </joint>
 
   <!-- ========================================================================= -->
@@ -328,11 +328,11 @@
   </joint>
 
   <!-- ========================================================================= -->
-  <!-- ROS 2 CONTROL DONANIM ARAYÜZÜ (Gazebo Fortress ign_ros2_control)          -->
+  <!-- ROS 2 CONTROL DONANIM ARAYÜZÜ (Gazebo Fortress gz_ros2_control)           -->
   <!-- ========================================================================= -->
-  <ros2_control name="IgnitionSystem" type="system">
+  <ros2_control name="GazeboSimSystem" type="system">
     <hardware>
-      <plugin>ign_ros2_control/IgnitionSystem</plugin>
+      <plugin>gz_ros2_control/GazeboSimSystem</plugin>
     </hardware>
 
     <joint name="left_wheel_joint">
@@ -354,9 +354,9 @@
     </joint>
 
     <joint name="fork_lift_joint">
-      <command_interface name="position">
-        <param name="min">0.0</param>
-        <param name="max">0.18</param>
+      <command_interface name="effort">
+        <param name="min">-400.0</param>
+        <param name="max">600.0</param>
       </command_interface>
       <state_interface name="position"/>
       <state_interface name="velocity"/>
@@ -367,8 +367,17 @@
   <!-- GAZEBO FORTRESS (IGNITION) SENSÖR VE KONTROL PLUGIN'LERİ                  -->
   <!-- ========================================================================= -->
   <gazebo>
-    <plugin filename="ign_ros2_control-system" name="ign_ros2_control::IgnitionROS2ControlPlugin">
+    <plugin filename="gz_ros2_control-system" name="gz_ros2_control::GazeboSimROS2ControlPlugin">
       <parameters>$(find forklift_description)/config/forklift_controllers.yaml</parameters>
+    </plugin>
+    <!-- Sürüklenmesiz dünya-ekseni yerelleştirme odometrisi (AMCL/SLAM + IMU + QR füzyon karşılığı) -->
+    <plugin filename="ignition-gazebo-odometry-publisher-system"
+            name="ignition::gazebo::systems::OdometryPublisher">
+      <odom_frame>map</odom_frame>
+      <robot_base_frame>base_footprint</robot_base_frame>
+      <odom_topic>/localization/odom</odom_topic>
+      <odom_publish_frequency>50</odom_publish_frequency>
+      <dimensions>2</dimensions>
     </plugin>
   </gazebo>
 

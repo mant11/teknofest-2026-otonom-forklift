@@ -36,11 +36,11 @@ hybrid_mission_node:
     spawn_yaw: 1.57079632679
     publish_map_odom_tf: true
     auto_start_mission: true
-    max_linear_speed: 0.42
-    docking_speed: 0.16
+    max_linear_speed: 0.52
+    docking_speed: 0.20
     max_angular_speed: 0.85
-    position_tolerance_m: 0.04
-    heading_tolerance_deg: 2.5
+    position_tolerance_m: 0.035
+    heading_tolerance_deg: 2.0
     battery_drain_per_sec: 0.08
     low_battery_threshold: 20.0
     plc_timeout_sec: 5.0

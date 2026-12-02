@@ -34,7 +34,7 @@ class OperatorGuiNode(Node):
         self.pub_mode_switch = self.create_publisher(Bool, '/hardware/mode_switch', 10)
         self.pub_estop = self.create_publisher(Bool, '/hardware/emergency_stop', 10)
         self.pub_manual_vel = self.create_publisher(Twist, '/gui/manual_cmd_vel', 10)
-        self.pub_fork = self.create_publisher(Float64MultiArray, '/fork_lift_controller/commands', 10)
+        self.pub_fork = self.create_publisher(Float32, '/gui/fork_target_height', 10)
         self.pub_start = self.create_publisher(Bool, '/gui/start_mission', 10)
         self.pub_battery = self.create_publisher(Float32, '/gui/set_battery', 10)
         self.cli_set_route = self.create_client(SetRoute, '/mission/set_route')
@@ -66,8 +66,8 @@ class OperatorGuiNode(Node):
         self.pub_manual_vel.publish(t)
 
     def send_fork_pos(self, pos_m: float):
-        msg = Float64MultiArray()
-        msg.data = [float(pos_m)]
+        msg = Float32()
+        msg.data = float(pos_m)
         self.pub_fork.publish(msg)
 
     def trigger_low_battery_test(self):

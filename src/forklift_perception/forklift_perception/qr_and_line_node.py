@@ -74,11 +74,14 @@ class QrAndLineNode(Node):
         self.robot_x = self.spawn_x
         self.robot_y = self.spawn_y
         self.robot_yaw = self.spawn_yaw
+        self.loc_odom_received = False
 
         self.sub_cam_info = self.create_subscription(
             CameraInfo, '/bottom_camera/camera_info', self.camera_info_cb, 10)
         self.sub_img = self.create_subscription(
             Image, '/bottom_camera/image_raw', self.image_cb, 10)
+        self.sub_loc_odom = self.create_subscription(
+            Odometry, '/localization/odom', self.loc_odom_cb, 20)
         self.sub_odom = self.create_subscription(
             Odometry, '/diff_drive_controller/odom', self.odom_cb, 20)
 
@@ -93,7 +96,16 @@ class QrAndLineNode(Node):
         if len(msg.k) == 9 and msg.k[0] > 0:
             self.camera_matrix = np.array(msg.k, dtype=np.float64).reshape((3, 3))
 
+    def loc_odom_cb(self, msg: Odometry):
+        self.loc_odom_received = True
+        self.robot_x = float(msg.pose.pose.position.x)
+        self.robot_y = float(msg.pose.pose.position.y)
+        q = msg.pose.pose.orientation
+        self.robot_yaw = euler_from_quaternion(q.x, q.y, q.z, q.w)
+
     def odom_cb(self, msg: Odometry):
+        if self.loc_odom_received:
+            return
         ox = msg.pose.pose.position.x
         oy = msg.pose.pose.position.y
         q = msg.pose.pose.orientation

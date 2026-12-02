@@ -27,6 +27,7 @@ from rclpy.node import Node
 from std_msgs.msg import Bool, Float32, Float64MultiArray
 from geometry_msgs.msg import Twist, Vector3, Pose, PoseStamped, TransformStamped
 from nav_msgs.msg import Odometry, Path
+from sensor_msgs.msg import JointState
 from tf2_ros import TransformBroadcaster
 from forklift_interfaces.msg import RobotStatus, QrDetection
 from forklift_interfaces.srv import PlcCommand, SetRoute
@@ -177,6 +178,14 @@ class HybridMissionNode(Node):
         self.mission_start_time = time.monotonic()
 
         self.odom_received = False
+        self.loc_odom_received = False
+        self.wheel_ox = 0.0
+        self.wheel_oy = 0.0
+        self.wheel_oyaw = 0.0
+        self.fork_pos = 0.0
+        self.fork_vel = 0.0
+        self.fork_cmd_pos = 0.0
+        self.fork_err_int = 0.0
         self.target_fork_height = 0.0
         self.fork_pub_counter = 0
 
@@ -210,8 +219,12 @@ class HybridMissionNode(Node):
         self.pub_path = self.create_publisher(
             Path, '/mission/active_path', 5)
 
+        self.sub_loc_odom = self.create_subscription(
+            Odometry, '/localization/odom', self.loc_odom_cb, 20)
         self.sub_odom = self.create_subscription(
             Odometry, '/diff_drive_controller/odom', self.odom_cb, 20)
+        self.sub_joint_states = self.create_subscription(
+            JointState, '/joint_states', self.joint_state_cb, 20)
         self.sub_qr = self.create_subscription(
             QrDetection, '/perception/qr_detection', self.qr_cb, 10)
         self.sub_line = self.create_subscription(
@@ -229,6 +242,8 @@ class HybridMissionNode(Node):
             Bool, '/gui/start_mission', self.start_cmd_cb, 10)
         self.sub_sim_battery = self.create_subscription(
             Float32, '/gui/set_battery', self.set_battery_cb, 10)
+        self.sub_gui_fork = self.create_subscription(
+            Float32, '/gui/fork_target_height', self.gui_fork_cb, 10)
 
         self.cli_plc = self.create_client(PlcCommand, '/plc/command')
         self.srv_route = self.create_service(SetRoute, '/mission/set_route', self.set_route_cb)
@@ -296,30 +311,56 @@ class HybridMissionNode(Node):
     # =========================================================================
     # ABONELİK GERİ ÇAĞIRMALARI (CALLBACKS)
     # =========================================================================
+    def loc_odom_cb(self, msg: Odometry):
+        self.loc_odom_received = True
+        self.odom_received = True
+        self.robot_x = float(msg.pose.pose.position.x)
+        self.robot_y = float(msg.pose.pose.position.y)
+        q = msg.pose.pose.orientation
+        self.robot_yaw = normalize_angle(euler_from_quaternion(q.x, q.y, q.z, q.w))
+
+    def joint_state_cb(self, msg: JointState):
+        if 'fork_lift_joint' in msg.name:
+            idx = msg.name.index('fork_lift_joint')
+            if idx < len(msg.position):
+                self.fork_pos = float(msg.position[idx])
+            if idx < len(msg.velocity):
+                self.fork_vel = float(msg.velocity[idx])
+
     def odom_cb(self, msg: Odometry):
         self.odom_received = True
-        ox = msg.pose.pose.position.x
-        oy = msg.pose.pose.position.y
+        ox = float(msg.pose.pose.position.x)
+        oy = float(msg.pose.pose.position.y)
         q = msg.pose.pose.orientation
         oyaw = euler_from_quaternion(q.x, q.y, q.z, q.w)
+        self.wheel_ox = ox
+        self.wheel_oy = oy
+        self.wheel_oyaw = oyaw
 
-        c = math.cos(self.spawn_yaw)
-        s = math.sin(self.spawn_yaw)
-        self.robot_x = self.spawn_x + ox * c - oy * s
-        self.robot_y = self.spawn_y + ox * s + oy * c
-        self.robot_yaw = normalize_angle(self.spawn_yaw + oyaw)
+        if not self.loc_odom_received:
+            c = math.cos(self.spawn_yaw)
+            s = math.sin(self.spawn_yaw)
+            self.robot_x = self.spawn_x + ox * c - oy * s
+            self.robot_y = self.spawn_y + ox * s + oy * c
+            self.robot_yaw = normalize_angle(self.spawn_yaw + oyaw)
 
-        # slam_toolbox aktif değilken map -> odom TF yayınla (TF çakışmasını önler!)
+        # slam_toolbox aktif değilken map -> odom TF yayınla (sürüklenme düzeltmeli!)
         if self.publish_map_odom_tf and self.count_publishers('/map') == 0:
+            dyaw = normalize_angle(self.robot_yaw - oyaw)
+            cd = math.cos(dyaw)
+            sd = math.sin(dyaw)
+            tx = self.robot_x - (ox * cd - oy * sd)
+            ty = self.robot_y - (ox * sd + oy * cd)
+
             t = TransformStamped()
             t.header.stamp = self.get_clock().now().to_msg()
             t.header.frame_id = 'map'
             t.child_frame_id = 'odom'
-            t.transform.translation.x = self.spawn_x
-            t.transform.translation.y = self.spawn_y
+            t.transform.translation.x = tx
+            t.transform.translation.y = ty
             t.transform.translation.z = 0.0
-            t.transform.rotation.z = math.sin(self.spawn_yaw * 0.5)
-            t.transform.rotation.w = math.cos(self.spawn_yaw * 0.5)
+            t.transform.rotation.z = math.sin(dyaw * 0.5)
+            t.transform.rotation.w = math.cos(dyaw * 0.5)
             self.tf_broadcaster.sendTransform(t)
 
     def qr_cb(self, msg: QrDetection):
@@ -382,6 +423,10 @@ class HybridMissionNode(Node):
         self.battery_pct = max(0.0, min(100.0, float(msg.data)))
         self.get_logger().info(f'[BATARYA] Şarj seviyesi güncellendi: %{self.battery_pct:.1f}')
 
+    def gui_fork_cb(self, msg: Float32):
+        if self.manual_switch_active and not self.emergency_stop_active:
+            self.command_fork_height(max(0.0, min(0.18, float(msg.data))))
+
     def set_route_cb(self, request: SetRoute.Request, response: SetRoute.Response):
         wps = list(request.waypoint_ids)
         for wp in wps:
@@ -422,9 +467,30 @@ class HybridMissionNode(Node):
         self.pub_cmd_vel.publish(Twist())
 
     def command_fork_height(self, height_m: float):
-        self.target_fork_height = float(height_m)
+        self.target_fork_height = max(0.0, min(0.18, float(height_m)))
+        self.update_fork_effort_control()
+
+    def update_fork_effort_control(self):
+        """Kapalı çevrim PID + yerçekimi ileri beslemeli çatal kuvvet kontrolcüsü."""
+        max_step = 0.15 * self.control_dt
+        diff = self.target_fork_height - self.fork_cmd_pos
+        if abs(diff) <= max_step:
+            self.fork_cmd_pos = self.target_fork_height
+        else:
+            self.fork_cmd_pos += math.copysign(max_step, diff)
+
+        if self.target_fork_height <= 0.005 and self.fork_pos <= 0.005:
+            self.fork_err_int = 0.0
+            effort = 0.0
+        else:
+            err = self.fork_cmd_pos - self.fork_pos
+            self.fork_err_int = max(-0.4, min(0.4, self.fork_err_int + err * self.control_dt))
+            ff = 95.0 if (self.is_loaded or self.phase == 'PICKING_UP') else 50.0
+            effort = ff + 650.0 * err + 300.0 * self.fork_err_int - 45.0 * self.fork_vel
+            effort = max(-150.0, min(550.0, effort))
+
         msg = Float64MultiArray()
-        msg.data = [self.target_fork_height]
+        msg.data = [float(effort)]
         self.pub_fork.publish(msg)
 
     def send_plc_request(self, event_type: str, payload: str = '') -> bool:
@@ -511,10 +577,12 @@ class HybridMissionNode(Node):
         heading_err = normalize_angle(desired_yaw - self.robot_yaw)
         self.goal_yaw_error_deg = float(abs(math.degrees(heading_err)))
 
-        turn_in_place_thresh = 0.65 if dist_to_target < 0.15 else 0.28
+        max_w_eff = 0.55 if self.is_loaded else self.max_w
+
+        turn_in_place_thresh = 0.65 if dist_to_target < 0.15 else 0.25
         if abs(heading_err) > turn_in_place_thresh:
             cmd.linear.x = 0.0
-            cmd.angular.z = max(-self.max_w, min(self.max_w, 2.0 * heading_err))
+            cmd.angular.z = max(-max_w_eff, min(max_w_eff, 2.0 * heading_err))
             self.pub_cmd_vel.publish(cmd)
             return False
 
@@ -529,7 +597,7 @@ class HybridMissionNode(Node):
             cmd.linear.x = speed
             ang = 2.0 * heading_err - 1.5 * cte
 
-        cmd.angular.z = max(-self.max_w, min(self.max_w, ang))
+        cmd.angular.z = max(-max_w_eff, min(max_w_eff, ang))
         self.pub_cmd_vel.publish(cmd)
         return False
 
@@ -542,7 +610,13 @@ class HybridMissionNode(Node):
         if self.emergency_stop_active:
             self.state_id = RobotStatus.STATE_EMERGENCY_STOP
             self.stop_robot()
+            stop_fork = Float64MultiArray()
+            stop_fork.data = [0.0]
+            self.pub_fork.publish(stop_fork)
             return
+
+        # 20 Hz kapalı çevrim çatal yükseklik takibi (hem otomatik hem manuel modda çalışır)
+        self.update_fork_effort_control()
 
         if self.manual_switch_active:
             return
@@ -553,12 +627,6 @@ class HybridMissionNode(Node):
 
         if self.phase not in ('IDLE', 'CHARGING', 'COMPLETED'):
             self.battery_pct = max(5.0, self.battery_pct - self.battery_drain * self.control_dt)
-
-        # Çatal konum komutunu periyodik tazele (kontrolcü gecikmeli açılsa bile hedefi korur)
-        self.fork_pub_counter += 1
-        if self.fork_pub_counter >= 10:
-            self.fork_pub_counter = 0
-            self.command_fork_height(self.target_fork_height)
 
         # Madde 6.2.4: Batarya %20 altına düştüğünde yüksüz ve Sol Bölgedeyse doğrudan şarja git!
         # (Sağ bölgedeyse veya yüklüyse önce yükü bırakıp q6->q5 PLC kapısından geçtikten sonra şarja gider!)
@@ -627,7 +695,10 @@ class HybridMissionNode(Node):
             self.stop_robot()
             self.command_fork_height(0.15)
             self.phase_timer += self.control_dt
-            if self.phase_timer >= 2.0:
+            if (self.fork_pos >= 0.135 and self.phase_timer >= 1.5) or self.phase_timer >= 6.0:
+                self.get_logger().info(
+                    f'[YÜK KALDIRILDI] Çatal yüksekliği: {self.fork_pos*100:.1f} cm ({self.phase_timer:.1f} sn).'
+                )
                 self.is_loaded = True
                 self.assign_route(self.current_node, 'q5', final_yaw=0.0)
                 self.phase = 'GO_TO_DOOR_OUT'
@@ -693,7 +764,10 @@ class HybridMissionNode(Node):
             self.stop_robot()
             self.command_fork_height(0.0)
             self.phase_timer += self.control_dt
-            if self.phase_timer >= 2.0:
+            if (self.fork_pos <= 0.015 and self.phase_timer >= 1.5) or self.phase_timer >= 6.0:
+                self.get_logger().info(
+                    f'[YÜK İNDİRİLDİ] Çatal yüksekliği: {self.fork_pos*100:.1f} cm ({self.phase_timer:.1f} sn).'
+                )
                 self.is_loaded = False
                 self.load_delivered_flag = True
                 self.send_plc_request('LOAD_DELIVERED')

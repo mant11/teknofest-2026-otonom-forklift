@@ -10,7 +10,7 @@ controller_manager:
       type: diff_drive_controller/DiffDriveController
 
     fork_lift_controller:
-      type: position_controllers/JointGroupPositionController
+      type: effort_controllers/JointGroupEffortController
 
 diff_drive_controller:
   ros__parameters:
