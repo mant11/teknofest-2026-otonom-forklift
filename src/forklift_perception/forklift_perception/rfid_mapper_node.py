@@ -22,7 +22,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from nav_msgs.msg import Odometry
-from std_msgs.msg import String
+from std_msgs.msg import Bool, String
 from visualization_msgs.msg import Marker, MarkerArray
 from forklift_interfaces.msg import RfidDetection, RobotStatus
 
@@ -91,6 +91,7 @@ class RfidMapperNode(Node):
         self.sub_loc = self.create_subscription(Odometry, '/localization/odom', self.loc_odom_cb, 20)
         self.sub_odom = self.create_subscription(Odometry, '/diff_drive_controller/odom', self.odom_cb, 20)
         self.sub_status = self.create_subscription(RobotStatus, '/robot/status', self.status_cb, 10)
+        self.sub_restart = self.create_subscription(Bool, '/gui/start_mission', self.reset_mission_rfid_cb, 10)
 
         self.timer_sim = self.create_timer(0.2, self.sim_rfid_check_cb)
         self.timer_pub = self.create_timer(1.0, self.publish_persistent_state)
@@ -193,6 +194,17 @@ class RfidMapperNode(Node):
         p = msg.current_pickup_target or '-'
         d = msg.current_dropoff_target or '-'
         self.active_task = f'{p} -> {d}' if (p != '-' and d != '-') else (p if p != '-' else 'BEKLEME')
+
+    def reset_mission_rfid_cb(self, msg: Bool):
+        """Panelden yeni görev başlatıldığında okunmuş RF geçmişini sıfırlar (gizli A-F yeniden başlar)."""
+        if not msg.data:
+            return
+        with self.lock:
+            self.tag_records.clear()
+            self.read_log.clear()
+            self.sim_last_read.clear()
+        self.publish_persistent_state()
+        self.get_logger().info('Yeni görev başlatıldı: RFID keşif geçmişi sıfırlandı.')
 
     def raw_read_cb(self, msg: String):
         raw = msg.data.strip()
