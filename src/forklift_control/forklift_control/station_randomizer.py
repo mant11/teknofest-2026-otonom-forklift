@@ -107,6 +107,11 @@ def build_random_layout(seed=None) -> dict:
     target_order = list(dropoff_names)
     rng.shuffle(target_order)
 
+    # Her simülasyon açılışında benzersiz yük/eşleşme kodları üret (sabit ezber yerine RF eşleştirme)
+    match_pool = [f'KOD-{rng.randint(100, 999)}' for _ in range(3)]
+    while len(set(match_pool)) < 3:
+        match_pool = [f'KOD-{rng.randint(100, 999)}' for _ in range(3)]
+
     stations = {}
     assignments = {}
     for idx, st_name in enumerate(pickup_names):
@@ -114,6 +119,8 @@ def build_random_layout(seed=None) -> dict:
         slot = dict(PICKUP_SLOTS[s_key])
         target_st = target_order[idx]
         next_pickup = pickup_names[idx + 1] if (idx + 1) < len(pickup_names) else 'START'
+        match_code = match_pool[idx]
+        cargo_code = f'YUK-{st_name}-{rng.randint(10, 99)}'
         stations[st_name] = {
             'name': st_name,
             'role': 'pickup',
@@ -129,6 +136,9 @@ def build_random_layout(seed=None) -> dict:
             'pallet_yaw': slot['pallet_yaw'],
             'pallet': f'pallet_{st_name}',
             'rfid_tag': f'RFID-ST-{st_name}',
+            'cargo_code': cargo_code,
+            'match_code': match_code,
+            'priority': idx + 1,
             'target_station': target_st,
             'next_pickup': next_pickup,
         }
@@ -138,6 +148,7 @@ def build_random_layout(seed=None) -> dict:
         s_key = dropoff_slot_keys[idx]
         slot = dict(DROPOFF_SLOTS[s_key])
         source_st = [p for p, d in assignments.items() if d == st_name][0]
+        src_st_obj = stations[source_st]
         src_idx = pickup_names.index(source_st)
         next_pickup = pickup_names[src_idx + 1] if (src_idx + 1) < len(pickup_names) else 'START'
         stations[st_name] = {
@@ -151,6 +162,9 @@ def build_random_layout(seed=None) -> dict:
             'pad_x': slot['pad_x'],
             'pad_y': slot['pad_y'],
             'rfid_tag': f'RFID-ST-{st_name}',
+            'cargo_code': src_st_obj['cargo_code'],
+            'match_code': src_st_obj['match_code'],
+            'priority': src_st_obj['priority'],
             'expected_from': source_st,
             'next_pickup': next_pickup,
         }
@@ -189,10 +203,16 @@ def build_rfid_tags_payload(layout: dict) -> dict:
             'station': st_name,
             'role': 'pickup',
             'pallet': st['pallet'],
+            'cargo_code': st.get('cargo_code', f'YUK-{st_name}'),
+            'match_code': st.get('match_code', f'KOD-{st_name}'),
+            'priority': int(st.get('priority', 1)),
             'target_station': tgt,
             'next_pickup': st['next_pickup'],
             'load_kg': 75.0,
-            'cargo_desc': f'75 kg ({st["pallet"]}) | RF Hedef: {tgt} ({tgt_slot})',
+            'cargo_desc': (
+                f'75 kg ({st.get("cargo_code", st["pallet"])}) | Eşleşme: {st.get("match_code", "-")} | '
+                f'Öncelik: P{st.get("priority", 1)} | RF Hedef: {tgt} ({tgt_slot})'
+            ),
             'x': st['dock_x'],
             'y': st['dock_y'],
         })
@@ -203,10 +223,16 @@ def build_rfid_tags_payload(layout: dict) -> dict:
             'station': st_name,
             'role': 'dropoff',
             'accepted_from': [st['expected_from']],
+            'cargo_code': st.get('cargo_code', ''),
+            'match_code': st.get('match_code', ''),
+            'priority': int(st.get('priority', 1)),
             'target_station': st_name,
             'next_pickup': st['next_pickup'],
             'load_kg': 0.0,
-            'cargo_desc': f'İstasyon {st_name} ({st["slot"]}) boşaltma | Kaynak: {st["expected_from"]} -> Sonraki: {st["next_pickup"]}',
+            'cargo_desc': (
+                f'İstasyon {st_name} ({st["slot"]}) | Eşleşme: {st.get("match_code", "-")} | '
+                f'Kabul: {st["expected_from"]} ({st.get("cargo_code", "-")}) -> Sonraki: {st["next_pickup"]}'
+            ),
             'x': st['dock_x'],
             'y': st['dock_y'],
         })

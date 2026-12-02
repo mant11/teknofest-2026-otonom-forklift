@@ -52,8 +52,9 @@ hybrid_mission_node:
     max_angular_speed: 1.20
     position_tolerance_m: 0.035
     heading_tolerance_deg: 2.0
-    battery_drain_per_sec: 0.05
+    battery_drain_per_sec: 0.12
     low_battery_threshold: 20.0
+    idle_to_charger_sec: 10.0
     plc_timeout_sec: 5.0
     obstacle_wait_before_bypass_sec: 15.0
     obstacle_snapshot_delay_sec: 2.0
@@ -82,7 +83,7 @@ rfid_mapper_node:
   ros__parameters:
     use_sim_time: true
     enable_sim_rfid_tags: true
-    sim_read_radius_m: 0.45
+    sim_read_radius_m: 0.55
     sim_cooldown_sec: 14.0
     rfid_config_file: ""
     serial_port: ""

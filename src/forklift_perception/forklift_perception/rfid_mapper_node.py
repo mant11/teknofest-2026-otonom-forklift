@@ -38,7 +38,7 @@ class RfidMapperNode(Node):
         super().__init__('rfid_mapper_node')
 
         self.declare_parameter('enable_sim_rfid_tags', True)
-        self.declare_parameter('sim_read_radius_m', 0.45)
+        self.declare_parameter('sim_read_radius_m', 0.55)
         self.declare_parameter('sim_cooldown_sec', 14.0)
         self.declare_parameter('rfid_config_file', '')
         self.declare_parameter('serial_port', '')
@@ -263,6 +263,9 @@ class RfidMapperNode(Node):
             role = str(meta.get('role', 'test'))
             target_station = str(meta.get('target_station', ''))
             next_pickup = str(meta.get('next_pickup', ''))
+            cargo_code = str(meta.get('cargo_code', ''))
+            match_code = str(meta.get('match_code', ''))
+            priority = int(meta.get('priority', 0) or 0)
             load_kg = float(meta.get('load_kg', 0.0))
             cargo_desc = str(meta.get('cargo_desc', 'Harici/test etiketi'))
 
@@ -275,6 +278,9 @@ class RfidMapperNode(Node):
                 'role': role,
                 'target_station': target_station,
                 'next_pickup': next_pickup,
+                'cargo_code': cargo_code,
+                'match_code': match_code,
+                'priority': priority,
                 'load_kg': load_kg,
                 'cargo_desc': cargo_desc,
                 'active_node': node_name,
@@ -298,7 +304,10 @@ class RfidMapperNode(Node):
         det.tag_id = tag_id
         det.reader_source = source
         det.active_node = station
-        det.active_task = f'{role}:{target_station}' if target_station else task_name
+        if target_station:
+            det.active_task = f'{role}:{target_station}|{match_code}|{cargo_code}|P{priority}'
+        else:
+            det.active_task = task_name
         det.map_x = rx
         det.map_y = ry
         det.map_yaw = ryaw

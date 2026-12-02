@@ -379,7 +379,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <span id="kvForkTop" style="color:#fcd34d">Çatal: 0.0 cm | Yüksüz</span>
       </div>
       <div class="kpi-row">
-        <div class="kpi"><div class="lbl">Şarj Durumu</div><div class="val" id="eSoc" style="color:#4ade80">%100</div><div class="sub">LiFePO4</div></div>
+        <div class="kpi"><div class="lbl">Şarj Durumu</div><div class="val" id="eSoc" style="color:#4ade80">%100</div><div class="sub" id="eSocSub">LiFePO4</div></div>
         <div class="kpi"><div class="lbl">Voltaj</div><div class="val" id="eVolt">52.0</div><div class="sub">V</div></div>
         <div class="kpi"><div class="lbl">Çekilen Akım</div><div class="val" id="eCurr" style="color:#fbbf24">2.4</div><div class="sub">A</div></div>
         <div class="kpi"><div class="lbl">Anlık Güç</div><div class="val" id="ePow">125</div><div class="sub">W</div></div>
@@ -566,7 +566,14 @@ function drawArenaOverlay(w, h) {
   rect(0.0, -1.0 + doorPos, 0.14, 1.56, doorPos > 0.5 ? 'rgba(34,197,94,0.65)' : 'rgba(239,68,68,0.85)', '#fca5a5', '');
 
   rect(-5.2, -2.15, 1.3, 1.4, 'rgba(249,115,22,0.16)', 'rgba(249,115,22,0.65)', 'START');
-  rect(-6.15, -2.15, 0.55, 0.80, 'rgba(34,197,94,0.16)', 'rgba(34,197,94,0.6)', 'ŞARJ');
+  const isChargingNow = !!(stateData && stateData.electrical && stateData.electrical.charging);
+  const isChargeDone = !!(stateData && stateData.electrical && stateData.electrical.charge_completed);
+  rect(
+    -6.15, -2.15, 0.55, 0.80,
+    isChargingNow ? 'rgba(34,197,94,0.42)' : 'rgba(34,197,94,0.16)',
+    isChargingNow ? '#4ade80' : 'rgba(34,197,94,0.6)',
+    isChargingNow ? '⚡ŞARJ' : (isChargeDone ? '✓ŞARJ' : 'ŞARJ')
+  );
 
   // 1.50 m renkli şeritler
   rect(-5.2, 1.75, 0.08, 1.50, 'rgba(56,189,248,0.55)', null, '');
@@ -576,19 +583,28 @@ function drawArenaOverlay(w, h) {
   rect(4.45, -1.0, 1.50, 0.08, 'rgba(56,189,248,0.55)', null, '');
   rect(4.45, -3.2, 1.50, 0.08, 'rgba(56,189,248,0.55)', null, '');
 
-  // Random A, B, C (alım) ve D, E, F (bırakma) istasyon etiketlerini gerçek atanmış konumlarında çiz
+  // Random A, B, C (alım) ve D, E, F (bırakma) istasyonları — hedef eşleşmesi RF okundukça görünür
   const stMap = (stateData && stateData.station_layout && stateData.station_layout.stations) ? stateData.station_layout.stations : null;
+  const matchedPairs = (stateData && stateData.rf_decision && stateData.rf_decision.matched_pairs) ? stateData.rf_decision.matched_pairs : {};
+  const deliveredList = (stateData && stateData.rf_decision && stateData.rf_decision.delivered) ? stateData.rf_decision.delivered : [];
   if (stMap) {
     ['A', 'B', 'C'].forEach(name => {
       const st = stMap[name];
       if (!st) return;
-      const lbl = st.target_station ? `${name}→${st.target_station}` : name;
+      const m = matchedPairs[name];
+      const lbl = m && m.target ? `${name}→${m.target}` : `${name} [RF?]`;
       rect(st.pad_x, st.pad_y, 0.78, 0.78, 'rgba(59,130,246,0.24)', 'rgba(96,165,250,0.85)', lbl);
     });
     ['D', 'E', 'F'].forEach(name => {
       const st = stMap[name];
       if (!st) return;
-      rect(st.pad_x, st.pad_y, 0.78, 0.78, 'rgba(34,197,94,0.22)', 'rgba(74,222,128,0.85)', name);
+      const isDel = deliveredList.includes(name);
+      rect(
+        st.pad_x, st.pad_y, 0.78, 0.78,
+        isDel ? 'rgba(34,197,94,0.38)' : 'rgba(34,197,94,0.18)',
+        'rgba(74,222,128,0.85)',
+        isDel ? `${name} ✓` : name
+      );
     });
   } else {
     rect(-5.2, 3.28, 0.75, 0.75, 'rgba(59,130,246,0.22)', 'rgba(96,165,250,0.8)', 'A');
@@ -763,8 +779,20 @@ function updateUI(d) {
   document.getElementById('bPen').className = 'badge ' + (pen.total_penalty_points > 0 ? 'err' : 'ok');
 
   const elec = d.electrical || { voltage_v: 52.0, current_a: 2.4, power_w: 125.0, battery_pct: d.battery_percentage };
-  document.getElementById('bBatt').textContent = `Batarya: %${elec.battery_pct.toFixed(1)}`;
-  document.getElementById('bBatt').className = 'badge ' + (elec.battery_pct < 25 ? 'err' : (elec.battery_pct < 50 ? 'warn' : 'ok'));
+  const battBadge = document.getElementById('bBatt');
+  if (elec.charging) {
+    battBadge.textContent = `⚡ Şarj oluyor: %${elec.battery_pct.toFixed(1)}`;
+    battBadge.className = 'badge ok';
+  } else if (elec.charge_completed) {
+    battBadge.textContent = `✓ Şarj tamamlandı (%${elec.battery_pct.toFixed(0)})`;
+    battBadge.className = 'badge ok';
+  } else if (elec.going_to_charger) {
+    battBadge.textContent = `Şarja gidiliyor: %${elec.battery_pct.toFixed(1)}`;
+    battBadge.className = 'badge warn';
+  } else {
+    battBadge.textContent = `Batarya: %${elec.battery_pct.toFixed(1)}`;
+    battBadge.className = 'badge ' + (elec.battery_pct < 25 ? 'err' : (elec.battery_pct < 50 ? 'warn' : 'ok'));
+  }
 
   // 15 sn engel uyarı bandı + sesli ikaz
   const ws = d.warning_sound || {};
@@ -792,6 +820,20 @@ function updateUI(d) {
   document.getElementById('tTotal').textContent = fmtTime(d.total_session_sec);
 
   document.getElementById('eSoc').textContent = `%${elec.battery_pct.toFixed(1)}`;
+  const eSocSub = document.getElementById('eSocSub');
+  if (elec.charging) {
+    eSocSub.textContent = '⚡ Şarj oluyor';
+    eSocSub.style.color = '#4ade80';
+  } else if (elec.charge_completed) {
+    eSocSub.textContent = '✓ Şarj tamamlandı';
+    eSocSub.style.color = '#38bdf8';
+  } else if (elec.idle_to_charger_remaining_sec > 0) {
+    eSocSub.textContent = `Şarja ${elec.idle_to_charger_remaining_sec.toFixed(1)}s`;
+    eSocSub.style.color = '#fcd34d';
+  } else {
+    eSocSub.textContent = 'LiFePO4';
+    eSocSub.style.color = '';
+  }
   document.getElementById('eVolt').textContent = elec.voltage_v.toFixed(1);
   document.getElementById('eCurr').textContent = elec.current_a.toFixed(1);
   document.getElementById('ePow').textContent = Math.round(elec.power_w);
@@ -799,7 +841,18 @@ function updateUI(d) {
   document.getElementById('kvForkTop').textContent =
     `Çatal: ${(d.fork_pos_m * 100).toFixed(1)} cm | ${d.is_loaded ? 'Yüklü (75 kg)' : 'Yüksüz'} | Duruş: ${stMode}`;
 
-  document.getElementById('stateBanner').textContent = d.state_name || 'Bekleniyor';
+  const stateEl = document.getElementById('stateBanner');
+  stateEl.textContent = d.state_name || 'Bekleniyor';
+  if (elec.charging) {
+    stateEl.style.borderLeftColor = '#22c55e';
+    stateEl.style.background = 'rgba(34,197,94,0.18)';
+  } else if (elec.charge_completed) {
+    stateEl.style.borderLeftColor = '#38bdf8';
+    stateEl.style.background = 'rgba(56,189,248,0.16)';
+  } else {
+    stateEl.style.borderLeftColor = '';
+    stateEl.style.background = '';
+  }
   document.getElementById('taskBadge').textContent = `Görev: ${d.pickup_target} → ${d.dropoff_target}`;
   document.getElementById('kvNode').textContent = `${d.current_node} / ${d.last_qr_id}`;
   document.getElementById('kvObsDist').textContent = `${d.min_obstacle_distance.toFixed(2)} m`;
@@ -817,13 +870,21 @@ function updateUI(d) {
   document.getElementById('plcLast').textContent = `${d.last_plc_rx}`;
 
   const lay = d.station_layout || {};
-  if (lay.summary) {
-    document.getElementById('rfLayoutBox').textContent = `Random A-F Atama: ${lay.summary}`;
+  const rfdObj = d.rf_decision || {};
+  const mp = rfdObj.matched_pairs || {};
+  const matchedSummary = Object.keys(mp).sort().map(k => {
+    const m = mp[k];
+    return `${k}[${m.match_code || '-'}]→${m.target}(${m.status || 'Eşleşti'})`;
+  }).join(' | ');
+  if (lay.stations) {
+    const slotsTxt = ['A','B','C','D','E','F'].filter(k => lay.stations[k]).map(k => `${k}@${lay.stations[k].slot}`).join(' ');
+    document.getElementById('rfLayoutBox').textContent =
+      `Parkur (Seed ${lay.seed || '-'}): ${slotsTxt} | Dinamik RF Eşleşme: ${matchedSummary || 'Taramayla çalışma anında belirlenecek'}`;
   }
-  const rfd = (d.rf_decision && d.rf_decision.latest) ? d.rf_decision.latest : null;
+  const rfd = rfdObj.latest ? rfdObj.latest : null;
   if (rfd) {
     document.getElementById('rfDecisionBox').textContent =
-      `RF Hedef Kararı (${rfd.timestamp || '-'}): ${rfd.tag_id} | ${rfd.source_station} → ${rfd.resolved_target} — ${rfd.reason || ''}`;
+      `Dinamik RF Kararı (${rfd.timestamp || '-'}): ${rfd.tag_id} | ${rfd.source_station} → ${rfd.resolved_target} — ${rfd.reason || ''}`;
   }
 
   manualActive = !!d.manual_switch_active;

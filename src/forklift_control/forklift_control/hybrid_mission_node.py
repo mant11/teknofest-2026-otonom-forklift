@@ -462,8 +462,9 @@ class HybridMissionNode(Node):
         self.declare_parameter('max_angular_speed', 1.20)
         self.declare_parameter('position_tolerance_m', 0.035)
         self.declare_parameter('heading_tolerance_deg', 2.0)
-        self.declare_parameter('battery_drain_per_sec', 0.05)
+        self.declare_parameter('battery_drain_per_sec', 0.12)
         self.declare_parameter('low_battery_threshold', 20.0)
+        self.declare_parameter('idle_to_charger_sec', 10.0)
         self.declare_parameter('plc_timeout_sec', 5.0)
         self.declare_parameter('obstacle_wait_before_bypass_sec', 15.0)
         self.declare_parameter('obstacle_snapshot_delay_sec', 2.0)
@@ -489,6 +490,7 @@ class HybridMissionNode(Node):
         self.yaw_tol_rad = math.radians(float(self.get_parameter('heading_tolerance_deg').value))
         self.battery_drain = float(self.get_parameter('battery_drain_per_sec').value)
         self.low_batt_thresh = float(self.get_parameter('low_battery_threshold').value)
+        self.idle_to_charger_sec = max(1.0, float(self.get_parameter('idle_to_charger_sec').value))
         self.plc_timeout_sec = float(self.get_parameter('plc_timeout_sec').value)
         self.bypass_wait_limit = float(self.get_parameter('obstacle_wait_before_bypass_sec').value)
         self.snapshot_delay_sec = float(self.get_parameter('obstacle_snapshot_delay_sec').value)
@@ -539,7 +541,12 @@ class HybridMissionNode(Node):
         self.pack_voltage_v = 52.0
         self.pack_current_a = 2.4
         self.going_to_charger = False
+        self.idle_since_mono = None
+        self.idle_charge_triggered = False
+        self.charging_completed = False
+        self.charge_status_text = 'Normal'
         self.load_delivered_flag = False
+        self.dropoff_retreat_until = 0.0
 
         self.pickup_target = ''
         self.dropoff_target = ''
@@ -646,13 +653,19 @@ class HybridMissionNode(Node):
         self.station_rfid_seen = {}
         self.rf_target_by_station = {}
         self.rf_next_pickup_by_station = {}
+        self.scanned_rf_records = {}
+        self.rf_matched_pairs = {}
+        self.dropoff_zone_rules = {}
+        self._init_dropoff_zone_rules()
         self.rf_decision_history = []
         self.latest_rf_decision = {
             'tag_id': '-',
             'source_station': 'START',
             'role': 'init',
-            'resolved_target': 'A',
-            'reason': 'Başlangıç: İlk yük alımı A istasyonundan planlandı (RF bekleniyor).',
+            'resolved_target': 'A (RF taraması bekleniyor)',
+            'match_code': '-',
+            'cargo_code': '-',
+            'reason': 'Başlangıç: Hedef eşleşmeleri sabit değil; A istasyonuna yaklaşıp RFID okuyarak çalışma anında belirlenecek.',
             'timestamp': time.strftime('%H:%M:%S'),
         }
         self.picked_stations = set()
@@ -807,27 +820,125 @@ class HybridMissionNode(Node):
             self.edges[st_name] = [qr]
             self.reverse_dock_segments.add((qr, st_name))
 
+    def _init_dropoff_zone_rules(self):
+        """Bırakma alanlarının (D, E, F) etiket/eşleşme kurallarını ve doluluk durumlarını hazırlar."""
+        stations = self.station_layout.get('stations', {})
+        self.dropoff_zone_rules = {}
+        for d_name in ('D', 'E', 'F'):
+            st = stations.get(d_name)
+            if not st:
+                continue
+            self.dropoff_zone_rules[d_name] = {
+                'station': d_name,
+                'slot': st.get('slot', '-'),
+                'rfid_tag': st.get('rfid_tag', f'RFID-ST-{d_name}'),
+                'match_code': str(st.get('match_code', '')),
+                'cargo_code': str(st.get('cargo_code', '')),
+                'occupied': False,
+            }
+
+    def _match_dropoff_by_scanned_rf(self, src_station: str, tag_id: str, raw_target: str, match_code: str, cargo_code: str, priority: int):
+        """
+        Çalışma anında okunan yük RFID etiketini (match_code / cargo_code / öncelik)
+        boş bırakma istasyonu kurallarıyla karşılaştırıp dinamik bırakma hedefini seçer.
+        """
+        chosen = ''
+        match_method = ''
+
+        # 1) Öncelik: okunan match_code ile boş bırakma istasyonu etiket tanımını eşleştir
+        if match_code:
+            for d_name, rule in self.dropoff_zone_rules.items():
+                if (not rule['occupied']) and (d_name not in self.delivered_stations) and rule.get('match_code') == match_code:
+                    chosen = d_name
+                    match_method = f'match_code ({match_code}) eşleşmesi'
+                    break
+
+        # 2) Okunan cargo_code ile eşleşme kontrolü
+        if not chosen and cargo_code:
+            for d_name, rule in self.dropoff_zone_rules.items():
+                if (not rule['occupied']) and (d_name not in self.delivered_stations) and rule.get('cargo_code') == cargo_code:
+                    chosen = d_name
+                    match_method = f'cargo_code ({cargo_code}) eşleşmesi'
+                    break
+
+        # 3) Etiketin doğrudan taşıdığı target_station boşsa onu seç
+        if not chosen and raw_target in self.dropoff_zone_rules and raw_target not in self.delivered_stations:
+            chosen = raw_target
+            match_method = 'RF hedef alanı doğrulaması'
+
+        # 4) İstasyon doluysa kalan boş bırakma istasyonlarından ilk müsait olanı seç
+        if not chosen:
+            for d_name in ('D', 'E', 'F'):
+                if d_name in self.nodes and d_name not in self.delivered_stations:
+                    chosen = d_name
+                    match_method = 'müsait boşaltma alanı önceliği'
+                    break
+
+        if chosen:
+            self.rf_target_by_station[src_station] = chosen
+            self.rf_matched_pairs[src_station] = {
+                'source': src_station,
+                'target': chosen,
+                'target_slot': self.dropoff_zone_rules.get(chosen, {}).get('slot', '-'),
+                'tag_id': tag_id,
+                'cargo_code': cargo_code or f'YUK-{src_station}',
+                'match_code': match_code or '-',
+                'priority': int(priority or 1),
+                'method': match_method,
+                'status': 'EŞLEŞTİ (TAŞINIYOR)',
+                'matched_at': time.strftime('%H:%M:%S'),
+            }
+            self._record_rf_decision(
+                tag_id, src_station, 'pickup', chosen,
+                f'Dinamik RF eşleştirme [{match_method}] | Yük={cargo_code or src_station} (P{priority or 1}) -> '
+                f'Hedef={chosen} ({self.dropoff_zone_rules.get(chosen, {}).get("slot", "-")}, BOŞ).',
+                match_code=match_code, cargo_code=cargo_code,
+            )
+        return chosen
+
     def _publish_station_layout(self):
         payload = dict(self.station_layout)
         payload['summary'] = format_layout_summary(self.station_layout)
         self.pub_layout.publish(String(data=json.dumps(payload, ensure_ascii=False)))
 
     def _publish_rf_decision(self):
+        station_status = {}
+        for p in ('A', 'B', 'C'):
+            if p in self.picked_stations:
+                station_status[p] = 'ALINDI'
+            elif p in self.scanned_rf_records:
+                station_status[p] = 'RF OKUNDU'
+            else:
+                station_status[p] = 'TARAMA BEKLİYOR'
+        for d in ('D', 'E', 'F'):
+            if d in self.delivered_stations:
+                station_status[d] = 'DOLU (TESLİM)'
+            elif any(m.get('target') == d for m in self.rf_matched_pairs.values()):
+                station_status[d] = 'EŞLEŞTİ (BEKLİYOR)'
+            else:
+                station_status[d] = 'BOŞ'
+
         payload = {
+            'mode': 'dynamic_rf_scan',
             'latest': dict(self.latest_rf_decision),
             'rf_targets': dict(self.rf_target_by_station),
+            'matched_pairs': dict(self.rf_matched_pairs),
+            'scanned_count': len(self.scanned_rf_records),
+            'station_status': station_status,
             'picked': sorted(list(self.picked_stations)),
             'delivered': sorted(list(self.delivered_stations)),
             'history': list(self.rf_decision_history[-12:]),
         }
         self.pub_rf_decision.publish(String(data=json.dumps(payload, ensure_ascii=False)))
 
-    def _record_rf_decision(self, tag_id: str, source_station: str, role: str, resolved_target: str, reason: str):
+    def _record_rf_decision(self, tag_id: str, source_station: str, role: str, resolved_target: str, reason: str, match_code: str = '', cargo_code: str = ''):
         entry = {
             'tag_id': str(tag_id or '-'),
             'source_station': str(source_station or '-'),
             'role': str(role or '-'),
             'resolved_target': str(resolved_target or '-'),
+            'match_code': str(match_code or '-'),
+            'cargo_code': str(cargo_code or '-'),
             'reason': str(reason or ''),
             'timestamp': time.strftime('%H:%M:%S'),
         }
@@ -836,8 +947,8 @@ class HybridMissionNode(Node):
         if len(self.rf_decision_history) > 25:
             self.rf_decision_history = self.rf_decision_history[-25:]
         self.get_logger().info(
-            f'[RF HEDEF KARARI] Tag={entry["tag_id"]} | İstasyon={entry["source_station"]} ({entry["role"]}) '
-            f'-> Hedef={entry["resolved_target"]} | {entry["reason"]}'
+            f'[DİNAMİK RF EŞLEŞTİRME] Tag={entry["tag_id"]} | İstasyon={entry["source_station"]} ({entry["role"]}) '
+            f'-> Hedef={entry["resolved_target"]} | Kod={entry["match_code"]} | {entry["reason"]}'
         )
         self._publish_rf_decision()
 
@@ -1049,37 +1160,52 @@ class HybridMissionNode(Node):
         if st_name:
             self.station_rfid_seen[st_name] = msg.tag_id
 
-        # RF verisindeki role:target_station bilgisini çözümle (ör. dispatch:A, pickup:E, dropoff:E)
+        # RF verisindeki role:target_station|match_code|cargo_code|P<prio> bilgisini çalışma anında çözümle
         task_str = str(msg.active_task or '').strip()
         if ':' in task_str:
-            role, tgt = [p.strip() for p in task_str.split(':', 1)]
-            if tgt and tgt in self.nodes:
-                if role == 'dispatch' and st_name == 'START':
-                    self.rf_target_by_station['START'] = tgt
-                    self._record_rf_decision(
-                        msg.tag_id, 'START', 'dispatch', tgt,
-                        f'Başlangıç RF verisi ilk yük alımını {tgt} istasyonu olarak belirledi.'
-                    )
-                elif role == 'pickup' and st_name in ('A', 'B', 'C'):
-                    self.rf_target_by_station[st_name] = tgt
-                    slot_info = self.station_layout.get('stations', {}).get(tgt, {})
-                    slot_lbl = slot_info.get('slot', '-')
-                    self._record_rf_decision(
-                        msg.tag_id, st_name, 'pickup', tgt,
-                        f'{st_name} istasyonundan okunan RF verisine göre bırakma hedefi: {tgt} ({slot_lbl}).'
-                    )
-                elif role == 'dropoff' and st_name in ('D', 'E', 'F'):
-                    nxt = self.rf_next_pickup_by_station.get(
-                        st_name,
-                        self.station_layout.get('stations', {}).get(st_name, {}).get('next_pickup', 'START')
-                    )
-                    self._record_rf_decision(
-                        msg.tag_id, st_name, 'dropoff', nxt,
-                        f'{st_name} bırakma RF doğrulandı -> sonraki hedef: {nxt}.'
-                    )
+            role, rest = [p.strip() for p in task_str.split(':', 1)]
+            parts = [p.strip() for p in rest.split('|')]
+            tgt = parts[0] if len(parts) > 0 else ''
+            match_code = parts[1] if len(parts) > 1 else ''
+            cargo_code = parts[2] if len(parts) > 2 else ''
+            prio_str = parts[3] if len(parts) > 3 else 'P1'
+            try:
+                priority = int(prio_str.lstrip('Pp') or '1')
+            except Exception:
+                priority = 1
+
+            self.scanned_rf_records[st_name or msg.tag_id] = {
+                'tag_id': msg.tag_id,
+                'station': st_name,
+                'role': role,
+                'target_station': tgt,
+                'match_code': match_code,
+                'cargo_code': cargo_code,
+                'priority': priority,
+                'timestamp': time.strftime('%H:%M:%S'),
+            }
+
+            if role == 'dispatch' and st_name == 'START' and tgt in self.nodes:
+                self.rf_target_by_station['START'] = tgt
+                self._record_rf_decision(
+                    msg.tag_id, 'START', 'dispatch', tgt,
+                    f'Başlangıç RF taraması ilk yük alım istasyonunu {tgt} olarak bildirdi; bırakma hedefi {tgt} etiketinden okunacak.'
+                )
+            elif role == 'pickup' and st_name in ('A', 'B', 'C'):
+                self._match_dropoff_by_scanned_rf(st_name, msg.tag_id, tgt, match_code, cargo_code, priority)
+            elif role == 'dropoff' and st_name in ('D', 'E', 'F'):
+                nxt = self.rf_next_pickup_by_station.get(st_name, '')
+                if not nxt:
+                    remaining_p = [p for p in ('A', 'B', 'C') if p not in self.picked_stations]
+                    nxt = remaining_p[0] if remaining_p else 'START'
+                self._record_rf_decision(
+                    msg.tag_id, st_name, 'dropoff', nxt,
+                    f'{st_name} bırakma RF etiketi ({match_code or msg.tag_id}) eşleşti -> sıradaki görev: {nxt}.',
+                    match_code=match_code, cargo_code=cargo_code,
+                )
 
     def rfid_history_cb(self, msg: String):
-        """RFID katalog ve okuma geçmişinden hedef bırakma/sonraki alım bilgisini senkron tutar."""
+        """Yalnızca fiilen okunmuş (scanned) RFID geçmişinden ek alanları senkronize eder."""
         try:
             data = json.loads(msg.data)
             for item in (data.get('tags') or []):
@@ -1087,8 +1213,11 @@ class HybridMissionNode(Node):
                 tgt = str(item.get('target_station', '')).strip()
                 nxt = str(item.get('next_pickup', '')).strip()
                 role = str(item.get('role', '')).strip()
-                if st and tgt and tgt in self.nodes and role in ('pickup', 'dispatch'):
-                    self.rf_target_by_station[st] = tgt
+                mcode = str(item.get('match_code', '')).strip()
+                ccode = str(item.get('cargo_code', '')).strip()
+                prio = int(item.get('priority', 1) or 1)
+                if st and role == 'pickup' and st not in self.rf_matched_pairs:
+                    self._match_dropoff_by_scanned_rf(st, str(item.get('tag_id', '')), tgt, mcode, ccode, prio)
                 if st and nxt and nxt in self.nodes:
                     self.rf_next_pickup_by_station[st] = nxt
         except Exception:
@@ -1449,6 +1578,15 @@ class HybridMissionNode(Node):
             self.pending_plc_future = None
             self.picked_stations.clear()
             self.delivered_stations.clear()
+            self.rf_matched_pairs.clear()
+            self.rf_target_by_station.clear()
+            self.scanned_rf_records.clear()
+            self._init_dropoff_zone_rules()
+            self.idle_since_mono = None
+            self.idle_charge_triggered = False
+            self.charging_completed = False
+            self.going_to_charger = False
+            self.charge_status_text = 'Normal'
             if self.mission_mode == 'advanced_abcd':
                 self._load_advanced_mission_config()
                 self.step_index = 0
@@ -1504,12 +1642,17 @@ class HybridMissionNode(Node):
         self.pub_cmd_vel.publish(Twist())
 
     def publish_ramped_cmd(self, target_v: float, target_w: float):
-        """Boş/yüklü ve çatal yüksekliği bağlamına uygun, ani hız/yön sıçramasını önleyen hız rampası."""
-        gentle = (time.monotonic() < self.resume_ramp_until)
+        """Boş/yüklü, bırakma geri çekilme ve çatal yüksekliği bağlamına uygun sönümlü hız rampası."""
+        now_m = time.monotonic()
+        gentle = (now_m < self.resume_ramp_until)
+        retreating = (now_m < self.dropoff_retreat_until)
         fork_ctx = self.get_fork_load_context()
-        if fork_ctx['is_loaded']:
-            acc_v = 0.45 if gentle else 0.72
-            acc_w = 1.05 if gentle else 1.65
+        if retreating:
+            acc_v = 0.28
+            acc_w = 0.55
+        elif fork_ctx['is_loaded']:
+            acc_v = 0.40 if gentle else 0.72
+            acc_w = 0.90 if gentle else 1.65
         elif fork_ctx['fork_raised']:
             acc_v = 0.55 if gentle else 0.90
             acc_w = 1.25 if gentle else 1.95
@@ -1677,32 +1820,46 @@ class HybridMissionNode(Node):
         self.update_fork_effort_control()
 
     def update_fork_effort_control(self, hold_pos=None):
-        """75 kg yük kapasiteli, hidrolik E-Stop kilitli kapalı çevrim PID çatal kontrolü."""
+        """75 kg yük kapasiteli, hidrolik E-Stop kilitli ve yumuşak bırakma sönümlü kapalı çevrim PID çatal kontrolü."""
+        lowering_loaded = (
+            hold_pos is None
+            and self.target_fork_height <= 0.005
+            and (self.is_loaded or self.phase in ('ADV_DROPPING_OFF', 'DROPPING_OFF'))
+        )
         if hold_pos is not None:
             target_pos = max(0.0, min(0.18, float(hold_pos)))
             self.fork_cmd_pos = target_pos
         else:
             target_pos = self.target_fork_height
-            max_step = 0.28 * self.control_dt
+            # Yüklü indirirken ani düşüş/sıçrama olmaması için kontrollü yumuşak iniş hızı
+            max_step = (0.13 if lowering_loaded else 0.28) * self.control_dt
             diff = target_pos - self.fork_cmd_pos
             if abs(diff) <= max_step:
                 self.fork_cmd_pos = target_pos
             else:
                 self.fork_cmd_pos += math.copysign(max_step, diff)
 
-        if target_pos <= 0.005 and self.fork_pos <= 0.005:
+        if target_pos <= 0.005 and self.fork_pos <= 0.008:
             self.fork_err_int = 0.0
             effort = 0.0
         else:
             err = self.fork_cmd_pos - self.fork_pos
             self.fork_err_int = max(-0.5, min(0.5, self.fork_err_int + err * self.control_dt))
-            if target_pos <= 0.005:
+            if lowering_loaded:
+                # 75 kg yük zemine temas edene kadar orantılı yerçekimi karşılaması + yüksek sönümleme
+                blend = min(1.0, max(0.0, (self.fork_pos - 0.008) / 0.025))
+                ff = (10.0 + self.rated_payload_kg) * 9.81 * blend
+                kd = 240.0
+            elif target_pos <= 0.005:
                 ff = 0.0
+                kd = 180.0
             elif self.is_loaded or self.phase in ('PICKING_UP', 'ADV_PICKING_UP'):
                 ff = (10.0 + self.rated_payload_kg) * 9.81
+                kd = 160.0
             else:
                 ff = 100.0
-            effort = ff + 2400.0 * err + 700.0 * self.fork_err_int - 150.0 * self.fork_vel
+                kd = 150.0
+            effort = ff + 2400.0 * err + 700.0 * self.fork_err_int - kd * self.fork_vel
             effort = max(-500.0, min(2100.0, effort))
 
         self.last_fork_effort = float(effort)
@@ -1711,7 +1868,7 @@ class HybridMissionNode(Node):
         self.pub_fork.publish(msg)
 
     def publish_electrical_telemetry(self):
-        """48V LiFePO4 batarya paketi voltaj, akım ve güç hesabı."""
+        """48V LiFePO4 batarya paketi voltaj, akım, güç ve şarj durumu telemetrisi."""
         base_a = 2.4
         load_factor = 1.65 if self.is_loaded else 1.0
         traction_a = (abs(self.linear_speed) * 24.0 + abs(self.angular_speed) * 6.0) * load_factor
@@ -1728,7 +1885,11 @@ class HybridMissionNode(Node):
         soc = max(0.0, min(100.0, self.battery_pct)) / 100.0
         v_oc = 44.0 + 8.8 * soc
         self.pack_voltage_v = round(max(42.0, v_oc - self.pack_current_a * 0.045), 2)
-        power_w = round(self.pack_voltage_v * max(0.0, self.pack_current_a), 1)
+        power_w = round(self.pack_voltage_v * abs(self.pack_current_a), 1)
+
+        idle_rem = 0.0
+        if self.idle_since_mono is not None and self.phase in ('ALL_COMPLETED', 'COMPLETED') and not self.charging_completed:
+            idle_rem = max(0.0, self.idle_to_charger_sec - (time.monotonic() - self.idle_since_mono))
 
         payload = {
             'voltage_v': self.pack_voltage_v,
@@ -1737,6 +1898,10 @@ class HybridMissionNode(Node):
             'battery_pct': round(self.battery_pct, 1),
             'rated_payload_kg': self.rated_payload_kg,
             'charging': (self.phase == 'CHARGING'),
+            'charge_completed': bool(self.charging_completed),
+            'going_to_charger': bool(self.going_to_charger),
+            'charge_status': self.charge_status_text,
+            'idle_to_charger_remaining_sec': round(idle_rem, 1),
         }
         self.pub_electrical.publish(String(data=json.dumps(payload, ensure_ascii=False)))
 
@@ -1957,15 +2122,24 @@ class HybridMissionNode(Node):
         bypass_stop_d = 0.44 if fork_ctx['is_loaded'] else (0.40 if fork_ctx['fork_raised'] else 0.38)
         bypass_blocked = bool((self.raw_obstacle_stop and self.min_obstacle_dist < bypass_stop_d) or (hard_d <= self.hard_stop_thresh))
         if abs(heading_err) > 0.28:
-            self.obstacle_detected = bool(hard_d <= self.hard_stop_thresh)
+            hard_blocked = bool(hard_d <= self.hard_stop_thresh)
+            self.obstacle_detected = hard_blocked
+            if hard_blocked and not self.warning_sound_active:
+                self.publish_warning_sound(True)
+            elif (not hard_blocked) and self.warning_sound_active:
+                self.publish_warning_sound(False)
             target_v = 0.0
             target_w = max(-max_w_eff * turn_scale, min(max_w_eff * turn_scale, 2.3 * heading_err))
         else:
             # 0.18 m ön LiDAR emniyet sınırı ve bypass sırasında yeni engele karşı koruma
             self.obstacle_detected = bypass_blocked
             if bypass_blocked:
+                if not self.warning_sound_active:
+                    self.publish_warning_sound(True)
                 self.stop_robot()
                 return False
+            elif self.warning_sound_active:
+                self.publish_warning_sound(False)
             base_spd = 0.34 if fork_ctx['is_loaded'] else (0.40 if fork_ctx['fork_raised'] else 0.46)
             spd = min(fork_ctx['max_v_eff'], base_spd) * max(0.35, self.raw_speed_scale)
             target_v = min(spd, max(0.10, 0.95 * dist))
@@ -2238,6 +2412,13 @@ class HybridMissionNode(Node):
         elif is_precision_dock and (along_rem < 0.0) and (dist_to_target <= 0.065):
             overshoot_passed = True
 
+        is_dropoff_dock = is_reverse_dock and (
+            self.is_loaded
+            or (self.phase == 'ADV_MOVING' and str((self.active_step or {}).get('action', '')) == 'dropoff')
+            or self.phase == 'GO_TO_DROPOFF'
+        )
+        in_dropoff_retreat = (time.monotonic() < self.dropoff_retreat_until) and (not is_reverse_dock)
+
         reached_xy = flex_accept or overshoot_passed or (dist_to_target <= self.pos_tol) or (
             dist_to_target <= 0.06 and along_rem <= 0.01
         )
@@ -2250,8 +2431,14 @@ class HybridMissionNode(Node):
                     math.radians(22.0) if (flex_active or flex_accept or overshoot_passed) else self.yaw_tol_rad
                 )
                 if abs(yaw_err) > eff_yaw_tol:
-                    rot_lim = min(0.75, fork_ctx['max_w_eff'])
-                    self.publish_ramped_cmd(0.0, max(-rot_lim, min(rot_lim, 2.2 * yaw_err)))
+                    if is_dropoff_dock:
+                        # Bırakma son hizasında küçük kazanç + açısal sönümleme ile salınımı bastır
+                        rot_lim = min(0.28, fork_ctx['max_w_eff'])
+                        damped_w = 1.15 * yaw_err - 0.25 * self.angular_speed
+                        self.publish_ramped_cmd(0.0, max(-rot_lim, min(rot_lim, damped_w)))
+                    else:
+                        rot_lim = min(0.75, fork_ctx['max_w_eff'])
+                        self.publish_ramped_cmd(0.0, max(-rot_lim, min(rot_lim, 2.2 * yaw_err)))
                     return False
 
             self.current_node = target_name
@@ -2280,31 +2467,66 @@ class HybridMissionNode(Node):
         if abs(heading_err) > turn_in_place_thresh:
             # Arka çatal boşluğu dar ve yüklü/çatal yukarıdaysa dönüş hızını düşür
             turn_scale = 0.60 if (not fork_ctx['rear_safe_for_turn']) else 1.0
+            if is_dropoff_dock:
+                rot_cap = min(0.36, max_w_eff * turn_scale)
+                w_cmd = 1.35 * heading_err - 0.25 * self.angular_speed
+            else:
+                rot_cap = max_w_eff * turn_scale
+                w_cmd = 2.4 * heading_err
             target_v = 0.0
-            target_w = max(-max_w_eff * turn_scale, min(max_w_eff * turn_scale, 2.4 * heading_err))
+            target_w = max(-rot_cap, min(rot_cap, w_cmd))
             self.publish_ramped_cmd(target_v, target_w)
             return False
 
         if is_reverse_dock:
-            speed = min(self.dock_v, max(0.08, 0.90 * dist_to_target))
-            target_v = -speed
-            # Çizgi üstünde engel varken katı şerit merkezlemesi kilitlenmeyi önlemek için kapatılır
-            vision_corr = (
-                (0.7 * self.line_lat_err + 0.35 * self.line_yaw_err)
-                if (self.line_valid and not self.line_alignment_breakout_active)
-                else 0.0
-            )
-            cte_gain = 0.40 if flex_active else 1.4
-            ang = 2.4 * heading_err - cte_gain * cte + vision_corr
+            if is_dropoff_dock:
+                # Yük bırakma yanaşmasında kademeli hız düşürme + düşük kazanç + açısal sönümleme (anti-oscillation)
+                if dist_to_target > 0.65:
+                    speed = min(0.24, self.dock_v)
+                elif dist_to_target > 0.25:
+                    ratio = (dist_to_target - 0.25) / 0.40
+                    speed = 0.11 + 0.13 * ratio
+                else:
+                    speed = max(0.045, 0.42 * dist_to_target)
+                target_v = -speed
+                vision_corr = (
+                    (0.32 * self.line_lat_err + 0.18 * self.line_yaw_err)
+                    if (self.line_valid and not self.line_alignment_breakout_active)
+                    else 0.0
+                )
+                cte_gain = 0.30 if flex_active else 0.65
+                ang = 1.35 * heading_err - cte_gain * cte + vision_corr - 0.28 * self.angular_speed
+                w_lim = min(0.28 if dist_to_target < 0.45 else 0.42, max_w_eff)
+                target_w = max(-w_lim, min(w_lim, ang))
+            else:
+                speed = min(self.dock_v, max(0.08, 0.90 * dist_to_target))
+                target_v = -speed
+                # Çizgi üstünde engel varken katı şerit merkezlemesi kilitlenmeyi önlemek için kapatılır
+                vision_corr = (
+                    (0.7 * self.line_lat_err + 0.35 * self.line_yaw_err)
+                    if (self.line_valid and not self.line_alignment_breakout_active)
+                    else 0.0
+                )
+                cte_gain = 0.40 if flex_active else 1.4
+                ang = 2.4 * heading_err - cte_gain * cte + vision_corr
+                target_w = max(-max_w_eff, min(max_w_eff, ang))
         else:
             speed = min(max_v_eff * slow_scale, max(0.10, 1.10 * dist_to_target))
             if self.stance_mode == 'SAFE_ANGLED_HOLD' and (not fork_ctx['rear_safe_for_turn']):
                 speed = min(speed, 0.16)
-            target_v = speed
-            cte_gain = 0.45 if flex_active else 1.5
-            ang = 2.3 * heading_err - cte_gain * cte
+            if in_dropoff_retreat:
+                # Bırakma sonrası palet ceplerinden çıkarken salınımsız düz geri çekilme
+                speed = min(speed, 0.26)
+                target_v = speed
+                ang = 1.20 * heading_err - 0.45 * cte - 0.25 * self.angular_speed
+                w_lim = min(0.22, max_w_eff)
+                target_w = max(-w_lim, min(w_lim, ang))
+            else:
+                target_v = speed
+                cte_gain = 0.45 if flex_active else 1.5
+                ang = 2.3 * heading_err - cte_gain * cte
+                target_w = max(-max_w_eff, min(max_w_eff, ang))
 
-        target_w = max(-max_w_eff, min(max_w_eff, ang))
         self.publish_ramped_cmd(target_v, target_w)
         return False
 
@@ -2563,10 +2785,17 @@ class HybridMissionNode(Node):
                 self.active_route = []
                 self.pickup_target = ''
                 self.dropoff_target = ''
-                self.last_plc_rx = f'Tüm A-B-C-D görev adımları tamamlandı ({len(self.mission_steps)}/{len(self.mission_steps)}).'
+                self.idle_since_mono = time.monotonic()
+                self.charge_status_text = f'Boşta ({self.idle_to_charger_sec:.0f} sn sonra şarj)'
+                self.last_plc_rx = (
+                    f'Tüm görev adımları tamamlandı ({len(self.mission_steps)}/{len(self.mission_steps)}) — '
+                    f'{self.idle_to_charger_sec:.0f} sn işsizlik sonrası şarja geçilecek.'
+                )
                 self.phase = 'ALL_COMPLETED'
                 self.state_id = RobotStatus.STATE_IDLE
-                self.get_logger().info('Tüm ileri seviye A-B-C-D görev akışı başarıyla tamamlandı.')
+                self.get_logger().info(
+                    f'Tüm görev akışı tamamlandı; {self.idle_to_charger_sec:.0f} sn yeni görev gelmezse otomatik şarja geçilecek.'
+                )
                 return
 
             self.active_step = self.mission_steps[self.step_index]
@@ -2579,30 +2808,34 @@ class HybridMissionNode(Node):
                 self.step_index += 1
                 return
 
-            # RF dinamik hedef çözümleme (dropoff station == 'RF_TARGET')
+            # Çalışma anında okunan RF eşleşmesinden bırakma hedefini belirle
             if action == 'dropoff' and (st_name == 'RF_TARGET' or st_name not in self.nodes):
                 src_st = self.pickup_target or self.current_node
+                matched = self.rf_matched_pairs.get(src_st)
                 resolved = (
-                    self.expected_dropoff_station
+                    (matched or {}).get('target')
+                    or self.expected_dropoff_station
                     or self.rf_target_by_station.get(src_st)
-                    or self.station_layout.get('assignments', {}).get(src_st, 'D')
                 )
+                if not resolved or resolved not in self.nodes:
+                    # Yedek güvenli çözüm: okunan etiket henüz gelmediyse boş bırakma istasyonu seç
+                    resolved = next((d for d in ('D', 'E', 'F') if d in self.nodes and d not in self.delivered_stations), 'D')
                 st_name = resolved
                 self.active_step = dict(self.active_step)
                 self.active_step['station'] = st_name
                 self.active_step['expected_rfid'] = f'RFID-ST-{st_name}'
-                self.active_step['label'] = f'RF Hedefi: {src_st} -> {st_name} Doğrudan Teslimat'
+                m_code = (matched or {}).get('match_code', '-')
+                self.active_step['label'] = f'Dinamik RF Hedefi: {src_st} ({m_code}) -> {st_name} Teslimat'
                 self.mission_steps[self.step_index] = self.active_step
 
             label = str(self.active_step.get('label', f'{action}:{st_name}'))
 
             if action == 'pickup':
                 self.pickup_target = st_name
-                self.dropoff_target = self.rf_target_by_station.get(
-                    st_name,
-                    str(self.active_step.get('expected_dropoff', self.station_layout.get('assignments', {}).get(st_name, '')))
-                )
-                self.expected_dropoff_station = self.dropoff_target
+                # Bırakma hedefi alım istasyonundaki RF etiketi okunmadan önce sabit varsayılmaz
+                known_rf_tgt = self.rf_target_by_station.get(st_name, '')
+                self.dropoff_target = known_rf_tgt if known_rf_tgt else 'RF Tarama'
+                self.expected_dropoff_station = known_rf_tgt
                 self.mission_start_time = time.monotonic()
             elif action == 'dropoff':
                 self.dropoff_target = st_name
@@ -2686,9 +2919,9 @@ class HybridMissionNode(Node):
                     self.verify_dropoff_rfid(st_name, exp_rfid)
                     self.phase = 'ADV_DROPPING_OFF'
                     self.phase_timer = 0.0
-                    self.command_fork_height(0.0)
+                    # Çatalı indirmeden önce şasi salınımının sönümlenmesi için kısa kararlılık beklemesi
                     self.get_logger().info(
-                        f'{st_name} istasyonuna yük indiriliyor '
+                        f'{st_name} istasyonunda duruş kararlılığı sağlanıp yük yumuşak indiriliyor '
                         f'(konum hatası: {self.goal_pos_error_m*100:.1f} cm, yön: {self.goal_yaw_error_deg:.1f}°).'
                     )
                 else:
@@ -2707,34 +2940,50 @@ class HybridMissionNode(Node):
                 self.picked_stations.add(src_st)
                 self.carried_rfid_tag = self.station_rfid_seen.get(src_st, self.last_rfid_tag)
 
-                # RF okuyucudan gelen veriye göre bırakma hedefini (D/E/F) dinamik belirle
-                rf_tgt = self.rf_target_by_station.get(src_st)
+                # Çalışma anında okunan RF eşleşmesinden bırakma hedefini belirle
+                matched = self.rf_matched_pairs.get(src_st)
+                rf_tgt = (matched or {}).get('target') or self.rf_target_by_station.get(src_st)
                 if not rf_tgt or rf_tgt not in self.nodes:
-                    rf_tgt = self.station_layout.get('assignments', {}).get(src_st, 'D')
-                    self._record_rf_decision(
-                        self.carried_rfid_tag or f'RFID-ST-{src_st}', src_st, 'pickup', rf_tgt,
-                        f'{src_st} istasyonu RF/layout eşleşmesiyle doğrudan hedef: {rf_tgt}.'
+                    st_meta = self.station_layout.get('stations', {}).get(src_st, {})
+                    rf_tgt = self._match_dropoff_by_scanned_rf(
+                        src_st,
+                        self.carried_rfid_tag or f'RFID-ST-{src_st}',
+                        str(st_meta.get('target_station', '')),
+                        str(st_meta.get('match_code', '')),
+                        str(st_meta.get('cargo_code', '')),
+                        int(st_meta.get('priority', 1)),
                     )
                 self.expected_dropoff_station = rf_tgt
                 self.dropoff_target = rf_tgt
                 self.get_logger().info(
                     f'Yük kaldırıldı ({src_st}, çatal: {self.fork_pos*100:.1f} cm) -> '
-                    f'RF hedef bırakma istasyonu: {rf_tgt} (geri dönüş yok, doğrudan hedefe ilerleniyor).'
+                    f'Dinamik RF bırakma hedefi: {rf_tgt} (geri dönüş yok, doğrudan hedefe ilerleniyor).'
                 )
+                self._publish_rf_decision()
                 self.step_index += 1
                 self.phase = 'ADV_NEXT_STEP'
 
         elif self.phase == 'ADV_DROPPING_OFF':
             self.state_id = RobotStatus.STATE_TASK_PROCESSING
             self.stop_robot()
-            self.command_fork_height(0.0)
             self.phase_timer += self.control_dt
-            if (self.fork_pos <= 0.015 and self.phase_timer >= 0.85) or self.phase_timer >= 4.5:
+            # İlk 0.25 sn (veya hız tam sönümlenene kadar) şasiyi stabilize et, ardından çatalı yumuşak indir
+            settled = (self.phase_timer >= 0.25) or (abs(self.linear_speed) < 0.015 and abs(self.angular_speed) < 0.03)
+            if settled:
+                self.command_fork_height(0.0)
+            if (self.fork_pos <= 0.014 and self.phase_timer >= 1.25) or self.phase_timer >= 5.0:
                 self.is_loaded = False
                 self.load_delivered_flag = True
                 self.completed_missions += 1
                 drop_st = str((self.active_step or {}).get('station', self.current_node))
                 self.delivered_stations.add(drop_st)
+                if drop_st in self.dropoff_zone_rules:
+                    self.dropoff_zone_rules[drop_st]['occupied'] = True
+                if self.pickup_target in self.rf_matched_pairs:
+                    self.rf_matched_pairs[self.pickup_target]['status'] = f'TESLİM EDİLDİ ({drop_st})'
+                # Bırakma sonrası paletten salınımsız düz çekilme penceresi
+                self.dropoff_retreat_until = time.monotonic() + 1.8
+                self.resume_ramp_until = time.monotonic() + 1.4
                 self.expected_dropoff_station = ''
                 self.carried_rfid_tag = ''
                 self.send_plc_request(
@@ -2744,7 +2993,7 @@ class HybridMissionNode(Node):
                 self.pending_plc_future = None
                 self._publish_rf_decision()
                 self.get_logger().info(
-                    f'Yük indirildi ({drop_st}, çatal: {self.fork_pos*100:.1f} cm, tamamlanan teslimat: {self.completed_missions}/3).'
+                    f'Yük sönümlü/yumuşak indirildi ({drop_st}, çatal: {self.fork_pos*100:.1f} cm, tamamlanan teslimat: {self.completed_missions}/3).'
                 )
                 self.step_index += 1
                 self.phase = 'ADV_NEXT_STEP'
@@ -2917,36 +3166,77 @@ class HybridMissionNode(Node):
 
         elif self.phase == 'GO_TO_CHARGER':
             self.state_id = RobotStatus.STATE_RETURNING_HOME
+            self.charge_status_text = 'Şarj istasyonuna gidiliyor'
             if self.execute_route_step():
                 self.stop_robot()
                 self.phase = 'CHARGING'
                 self.phase_timer = 0.0
-                self.get_logger().info('Şarj istasyonuna yanaşıldı, batarya doluyor.')
+                self.charge_status_text = 'Şarj oluyor'
+                self.last_plc_rx = f'Şarj istasyonuna bağlandı — Şarj oluyor (%{self.battery_pct:.1f})'
+                self.get_logger().info(f'Şarj istasyonuna yanaşıldı, Şarj oluyor (başlangıç pil: %{self.battery_pct:.1f}).')
 
         elif self.phase == 'CHARGING':
             self.state_id = RobotStatus.STATE_IDLE
             self.stop_robot()
-            self.battery_pct = min(100.0, self.battery_pct + 28.0 * self.control_dt)
-            if self.battery_pct >= 99.5:
+            # Panelde canlı dolumun net izlenebilmesi için kontrollü pil artışı (+3.0 %/sn)
+            self.battery_pct = min(100.0, self.battery_pct + 3.0 * self.control_dt)
+            self.charge_status_text = f'Şarj oluyor (%{self.battery_pct:.1f})'
+            self.last_plc_rx = f'Şarj oluyor — Pil seviyesi: %{self.battery_pct:.1f}'
+            if self.battery_pct >= 99.9:
                 self.battery_pct = 100.0
                 self.going_to_charger = False
-                self.get_logger().info('Şarj tamamlandı (%100), göreve devam ediliyor.')
-                if self.mission_mode == 'advanced_abcd':
+                self.charging_completed = True
+                self.charge_status_text = 'Şarj tamamlandı (%100)'
+                self.last_plc_rx = 'Şarj tamamlandı (%100) — Yeni görev bekleniyor.'
+                self.get_logger().info('Şarj tamamlandı (%100).')
+                if self.idle_charge_triggered or (self.mission_mode == 'advanced_abcd' and self.step_index >= len(self.mission_steps)):
+                    self.phase = 'ALL_COMPLETED'
+                    self.state_id = RobotStatus.STATE_IDLE
+                elif self.mission_mode == 'advanced_abcd':
+                    self.charging_completed = False
                     self.phase = 'ADV_NEXT_STEP'
                 else:
+                    self.charging_completed = False
                     self.assign_route('CHARGER', 'START')
                     self.phase = 'GO_TO_START'
 
         elif self.phase in ('COMPLETED', 'ALL_COMPLETED'):
             self.state_id = RobotStatus.STATE_IDLE
             self.stop_robot()
+            if (not self.charging_completed) and (not self.going_to_charger) and (not self.is_loaded):
+                if self.idle_since_mono is None:
+                    self.idle_since_mono = time.monotonic()
+                idle_elapsed = time.monotonic() - self.idle_since_mono
+                rem_idle = max(0.0, self.idle_to_charger_sec - idle_elapsed)
+                self.charge_status_text = f'Boşta ({rem_idle:.1f} sn sonra şarj)'
+                if idle_elapsed >= self.idle_to_charger_sec:
+                    self.going_to_charger = True
+                    self.idle_charge_triggered = True
+                    self.charge_status_text = 'Şarj istasyonuna gidiliyor'
+                    self.last_plc_rx = (
+                        f'{self.idle_to_charger_sec:.0f} sn işsizlik sonrası şarj istasyonuna gidiliyor (Pil: %{self.battery_pct:.1f}).'
+                    )
+                    self.get_logger().info(
+                        f'Tüm görevler tamamlandı ve {self.idle_to_charger_sec:.1f} sn işsiz kalındı; '
+                        f'otomatik şarj istasyonuna (CHARGER) yöneliniyor (Pil: %{self.battery_pct:.1f}).'
+                    )
+                    self.assign_route(self.current_node, 'CHARGER')
+                    self.phase = 'GO_TO_CHARGER'
+                    self.state_id = RobotStatus.STATE_RETURNING_HOME
 
     def publish_status(self):
         msg = RobotStatus()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.header.frame_id = 'base_link'
         msg.state_id = self.state_id
-        msg.state_name = self.STATE_LABELS.get(self.state_id, 'Bilinmiyor')
+        if self.phase == 'CHARGING':
+            msg.state_name = f'Şarj oluyor (%{self.battery_pct:.1f})'
+        elif self.phase == 'GO_TO_CHARGER':
+            msg.state_name = 'Şarj istasyonuna gidiliyor'
+        elif self.phase in ('ALL_COMPLETED', 'COMPLETED') and self.charging_completed:
+            msg.state_name = 'Şarj tamamlandı (%100) — Göreve hazır'
+        else:
+            msg.state_name = self.STATE_LABELS.get(self.state_id, 'Bilinmiyor')
         msg.manual_switch_active = self.manual_switch_active
         msg.emergency_stop_active = self.emergency_stop_active
         msg.obstacle_detected = self.obstacle_detected
