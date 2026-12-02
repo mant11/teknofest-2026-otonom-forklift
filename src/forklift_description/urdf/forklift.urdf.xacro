@@ -316,8 +316,49 @@
     <origin xyz="0 0 0" rpy="${-pi/2.0} 0 ${-pi/2.0}"/>
   </joint>
 
-  <!-- Gövde üstünde ve ileri bakan kamera (şasi tavanı z_base=0.37 üzerinde z_base=0.39,
-       LiDAR tarama düzlemi z_base=0.445 altında) -->
+  <!-- Gövdenin orta yatay ekseninde (y=0) yukarı uzanan kamera direği/çubuğu
+       (x_base=0.14: LiDAR merkezine 0.06 m < 0.12 m min menzil, 0.18 m ön LiDAR emniyetini etkilemez) -->
+  <link name="camera_pole_link">
+    <!-- Şasi tavanı montaj tabanı (z_base = 0.37 .. 0.39) -->
+    <visual>
+      <origin xyz="0 0 0.01" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.08 0.08 0.02"/>
+      </geometry>
+      <material name="pole_mount_grey">
+        <color rgba="0.18 0.20 0.24 1.0"/>
+      </material>
+    </visual>
+    <!-- Dikey kamera çubuğu/direği (şasi tavanından +0.45 m yukarı: z_base = 0.37 .. 0.82) -->
+    <visual>
+      <origin xyz="0 0 0.225" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.014" length="0.45"/>
+      </geometry>
+      <material name="pole_steel">
+        <color rgba="0.25 0.28 0.33 1.0"/>
+      </material>
+    </visual>
+    <!-- Üst kamera başlık bağlantısı (z_base = 0.82) -->
+    <visual>
+      <origin xyz="0 0 0.455" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.12 0.07 0.025"/>
+      </geometry>
+      <material name="pole_mount_grey">
+        <color rgba="0.18 0.20 0.24 1.0"/>
+      </material>
+    </visual>
+    <xacro:cylinder_inertia m="0.35" r="0.015" h="0.45"/>
+  </link>
+
+  <joint name="camera_pole_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="camera_pole_link"/>
+    <origin xyz="0.14 0 ${chassis_height - wheel_radius + ground_clearance}" rpy="0 0 0"/>
+  </joint>
+
+  <!-- Çubuk ucunda gövde merkezinde (y=0) yukarı kaldırılmış ve öne bakan kamera -->
   <link name="front_camera_link">
     <visual>
       <geometry>
@@ -331,9 +372,9 @@
   </link>
 
   <joint name="front_camera_joint" type="fixed">
-    <parent link="base_link"/>
+    <parent link="camera_pole_link"/>
     <child link="front_camera_link"/>
-    <origin xyz="${chassis_len/2.0 - 0.04} 0 0.39" rpy="0 0.10 0"/>
+    <origin xyz="0.055 0 0.465" rpy="0 0.22 0"/>
   </joint>
 
   <link name="front_camera_optical_frame"/>
@@ -343,24 +384,24 @@
     <origin xyz="0 0 0" rpy="${-pi/2.0} 0 ${-pi/2.0}"/>
   </joint>
 
-  <!-- Arka / çatal görüş kamerası (-X yönüne, çatal/yük ve arka-yan manevra alanını net görecek açıda;
-       LiDAR tarama düzlemi z_base=0.445 altında ve mast dikmeleri arasından engelsiz görüş sağlar) -->
+  <!-- Aynı merkezi çubuk tepesinde arkaya/çatal-yük alanına bakan geniş açılı kamera:
+       yüklü kutu 15-18 cm kalksa dahi kutu + palet + çevresini birlikte tek kadrajda net gösterir -->
   <link name="rear_camera_link">
     <visual>
       <geometry>
-        <box size="0.03 0.06 0.03"/>
+        <box size="0.035 0.07 0.035"/>
       </geometry>
       <material name="camera_rear_dark">
         <color rgba="0.10 0.16 0.24 1.0"/>
       </material>
     </visual>
-    <xacro:box_inertia_origin m="0.12" x="0.03" y="0.06" z="0.03" ox="0" oy="0" oz="0"/>
+    <xacro:box_inertia_origin m="0.12" x="0.035" y="0.07" z="0.035" ox="0" oy="0" oz="0"/>
   </link>
 
   <joint name="rear_camera_joint" type="fixed">
-    <parent link="base_link"/>
+    <parent link="camera_pole_link"/>
     <child link="rear_camera_link"/>
-    <origin xyz="${-chassis_len/2.0 - 0.04} 0 0.410" rpy="0 0.42 ${pi}"/>
+    <origin xyz="-0.055 0 0.475" rpy="0 0.44 ${pi}"/>
   </joint>
 
   <link name="rear_camera_optical_frame"/>
@@ -491,7 +532,7 @@
       <update_rate>15</update_rate>
       <ignition_frame_id>front_camera_optical_frame</ignition_frame_id>
       <camera>
-        <horizontal_fov>1.30</horizontal_fov>
+        <horizontal_fov>1.50</horizontal_fov>
         <image>
           <width>640</width>
           <height>480</height>
@@ -499,7 +540,7 @@
         </image>
         <clip>
           <near>0.05</near>
-          <far>12.0</far>
+          <far>14.0</far>
         </clip>
       </camera>
       <always_on>1</always_on>
@@ -514,7 +555,7 @@
       <update_rate>15</update_rate>
       <ignition_frame_id>rear_camera_optical_frame</ignition_frame_id>
       <camera>
-        <horizontal_fov>1.55</horizontal_fov>
+        <horizontal_fov>1.62</horizontal_fov>
         <image>
           <width>640</width>
           <height>480</height>
@@ -522,7 +563,7 @@
         </image>
         <clip>
           <near>0.05</near>
-          <far>12.0</far>
+          <far>14.0</far>
         </clip>
       </camera>
       <always_on>1</always_on>
