@@ -259,10 +259,10 @@
           <limit>
             <lower>0.0</lower>
             <upper>1.65</upper>
-            <effort>800.0</effort>
-            <velocity>1.5</velocity>
+            <effort>1200.0</effort>
+            <velocity>2.8</velocity>
           </limit>
-          <dynamics><damping>25.0</damping></dynamics>
+          <dynamics><damping>20.0</damping></dynamics>
         </axis>
       </joint>
 
@@ -270,9 +270,9 @@
               name="ignition::gazebo::systems::JointPositionController">
         <joint_name>door_slide_joint</joint_name>
         <topic>/plc_door/cmd_pos</topic>
-        <p_gain>450.0</p_gain>
-        <i_gain>10.0</i_gain>
-        <d_gain>60.0</d_gain>
+        <p_gain>900.0</p_gain>
+        <i_gain>15.0</i_gain>
+        <d_gain>80.0</d_gain>
         <initial_position>0.0</initial_position>
       </plugin>
     </model>

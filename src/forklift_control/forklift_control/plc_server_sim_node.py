@@ -23,7 +23,7 @@ class PlcServerSimNode(Node):
 
         self.declare_parameter('tcp_host', '0.0.0.0')
         self.declare_parameter('tcp_port', 5020)
-        self.declare_parameter('door_open_delay_sec', 1.5)
+        self.declare_parameter('door_open_delay_sec', 0.9)
         self.declare_parameter('force_pickup', '')
         self.declare_parameter('force_dropoff', '')
         self.declare_parameter('sequential_tasks', False)
@@ -52,7 +52,7 @@ class PlcServerSimNode(Node):
 
         # Kapıyı başlangıçta kapalı (0.0 m) konuma getir ve hedefi periyodik yayınla
         self.set_door_position(0.0)
-        self.door_timer = self.create_timer(0.5, self.publish_door_target_cb)
+        self.door_timer = self.create_timer(0.25, self.publish_door_target_cb)
 
         # Saha Wi-Fi Ağı TCP Soket Sunucusu (Gerçek PLC / Harici İstemci Uyumluluğu)
         self.tcp_thread = threading.Thread(target=self.run_tcp_server, daemon=True)
