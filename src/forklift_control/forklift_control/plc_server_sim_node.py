@@ -26,15 +26,20 @@ class PlcServerSimNode(Node):
         self.declare_parameter('door_open_delay_sec', 1.5)
         self.declare_parameter('force_pickup', '')
         self.declare_parameter('force_dropoff', '')
+        self.declare_parameter('sequential_tasks', False)
 
         self.tcp_host = str(self.get_parameter('tcp_host').value)
         self.tcp_port = int(self.get_parameter('tcp_port').value)
         self.door_open_delay_sec = float(self.get_parameter('door_open_delay_sec').value)
         self.force_pickup = str(self.get_parameter('force_pickup').value).strip()
         self.force_dropoff = str(self.get_parameter('force_dropoff').value).strip()
+        self.sequential_tasks = bool(self.get_parameter('sequential_tasks').value)
 
         self.pickup_points = ['A1', 'A2', 'A3']
         self.dropoff_points = ['B1', 'B2', 'B3']
+        self.remaining_pickups = list(self.pickup_points)
+        self.remaining_dropoffs = list(self.dropoff_points)
+        self.completed_tasks = []
 
         self.assigned_pickup = ''
         self.assigned_dropoff = ''
@@ -78,20 +83,45 @@ class PlcServerSimNode(Node):
     def process_event(self, robot_id: str, event_type: str, current_node: str, payload: str) -> dict:
         event = event_type.upper().strip()
 
-        # Senaryo Adım 2-4: Bağlantı Teyidi ve Rastgele Alma/Bırakma Noktası Üretimi
+        # Senaryo Adım 2-4: Bağlantı Teyidi ve Tekrarsız Alma/Bırakma Görev Ataması
         if event == 'CONNECT_AND_REQUEST_TASK':
-            self.assigned_pickup = (
-                self.force_pickup if self.force_pickup in self.pickup_points
-                else random.choice(self.pickup_points)
-            )
-            self.assigned_dropoff = (
-                self.force_dropoff if self.force_dropoff in self.dropoff_points
-                else random.choice(self.dropoff_points)
-            )
+            if not self.remaining_pickups or not self.remaining_dropoffs:
+                self.set_door_position(0.0)
+                done_list = ', '.join([f'{p}->{d}' for p, d in self.completed_tasks])
+                info = (
+                    f'Tüm palet/kutu görevleri tamamlandı ({len(self.completed_tasks)}/3: {done_list}). '
+                    'Yeni görev bulunmuyor.'
+                )
+                self.publish_log(info)
+                return {
+                    'accepted': False,
+                    'command': 'ALL_MISSIONS_COMPLETED',
+                    'pickup_target': '',
+                    'dropoff_target': '',
+                    'door_open': False,
+                    'message': info,
+                }
+
+            if self.force_pickup in self.remaining_pickups:
+                self.assigned_pickup = self.force_pickup
+            elif self.sequential_tasks:
+                self.assigned_pickup = self.remaining_pickups[0]
+            else:
+                self.assigned_pickup = random.choice(self.remaining_pickups)
+
+            if self.force_dropoff in self.remaining_dropoffs:
+                self.assigned_dropoff = self.force_dropoff
+            elif self.sequential_tasks:
+                self.assigned_dropoff = self.remaining_dropoffs[0]
+            else:
+                self.assigned_dropoff = random.choice(self.remaining_dropoffs)
+
+            mission_no = len(self.completed_tasks) + 1
             self.set_door_position(0.0)
             info = (
-                f'İletişim teyit edildi ({robot_id}). Rastgele Görev Atandı -> '
-                f'Alma: {self.assigned_pickup}, Bırakma: {self.assigned_dropoff}'
+                f'İletişim teyit edildi ({robot_id}). Görev #{mission_no}/3 Atandı -> '
+                f'Alma: {self.assigned_pickup}, Bırakma: {self.assigned_dropoff} '
+                f'(Kalan: {len(self.remaining_pickups)})'
             )
             self.publish_log(info)
             return {
@@ -137,9 +167,17 @@ class PlcServerSimNode(Node):
 
         # Senaryo Adım 9: Yük Bırakma Noktasına Teslim Edildi Bildirimi
         elif event == 'LOAD_DELIVERED':
+            if self.assigned_pickup in self.remaining_pickups:
+                self.remaining_pickups.remove(self.assigned_pickup)
+            if self.assigned_dropoff in self.remaining_dropoffs:
+                self.remaining_dropoffs.remove(self.assigned_dropoff)
+            if self.assigned_pickup and self.assigned_dropoff:
+                pair = (self.assigned_pickup, self.assigned_dropoff)
+                if pair not in self.completed_tasks:
+                    self.completed_tasks.append(pair)
             info = (
-                f'Robot ({robot_id}) yükü teslim noktasına ({current_node}) bıraktı. '
-                'Başlangıç/bekleme alanına dönüş onaylandı.'
+                f'Robot ({robot_id}) yükü teslim noktasına ({current_node}) bıraktı '
+                f'({len(self.completed_tasks)}/3 tamamlandı). Başlangıç/bekleme alanına dönüş onaylandı.'
             )
             self.publish_log(info)
             return {
@@ -153,10 +191,17 @@ class PlcServerSimNode(Node):
 
         # Senaryo Adım 11: Bekleme Noktasına Varış ve Görev Tamamlama Bildirimi
         elif event == 'AT_WAITING_AREA':
-            info = (
-                f'Robot ({robot_id}) bekleme noktasına ({current_node}) vardı. '
-                'Yarışma senaryosu başarıyla tamamlandı!'
-            )
+            remaining = len(self.remaining_pickups)
+            if remaining > 0:
+                info = (
+                    f'Robot ({robot_id}) bekleme noktasına ({current_node}) vardı. '
+                    f'Görev #{len(self.completed_tasks)}/3 tamamlandı ({remaining} palet kaldı).'
+                )
+            else:
+                info = (
+                    f'Robot ({robot_id}) bekleme noktasına ({current_node}) vardı. '
+                    'Tüm 3/3 palet taşıma görevi başarıyla tamamlandı!'
+                )
             self.publish_log(info)
             return {
                 'accepted': True,

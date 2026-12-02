@@ -67,6 +67,8 @@ class HybridMissionNode(Node):
         self.declare_parameter('spawn_yaw', 1.57079632679)
         self.declare_parameter('publish_map_odom_tf', True)
         self.declare_parameter('auto_start_mission', True)
+        self.declare_parameter('auto_chain_missions', True)
+        self.declare_parameter('next_mission_delay_sec', 2.0)
         self.declare_parameter('max_linear_speed', 0.42)
         self.declare_parameter('docking_speed', 0.16)
         self.declare_parameter('max_angular_speed', 0.85)
@@ -81,6 +83,8 @@ class HybridMissionNode(Node):
         self.spawn_yaw = float(self.get_parameter('spawn_yaw').value)
         self.publish_map_odom_tf = bool(self.get_parameter('publish_map_odom_tf').value)
         self.auto_start = bool(self.get_parameter('auto_start_mission').value)
+        self.auto_chain_missions = bool(self.get_parameter('auto_chain_missions').value)
+        self.next_mission_delay_sec = float(self.get_parameter('next_mission_delay_sec').value)
         self.max_v = float(self.get_parameter('max_linear_speed').value)
         self.dock_v = float(self.get_parameter('docking_speed').value)
         self.max_w = float(self.get_parameter('max_angular_speed').value)
@@ -175,6 +179,7 @@ class HybridMissionNode(Node):
         self.phase = 'IDLE'
         self.phase_timer = 0.0
         self.door_open_confirmed = False
+        self.completed_missions = 0
         self.mission_start_time = time.monotonic()
 
         self.odom_received = False
@@ -412,10 +417,11 @@ class HybridMissionNode(Node):
         self.pub_cmd_vel.publish(msg)
 
     def start_cmd_cb(self, msg: Bool):
-        if msg.data and self.phase in ('IDLE', 'COMPLETED'):
+        if msg.data and self.phase in ('IDLE', 'COMPLETED', 'ALL_COMPLETED', 'WAIT_NEXT_MISSION'):
             self.mission_start_time = time.monotonic()
             self.plc_req_start_time = time.monotonic()
             self.load_delivered_flag = False
+            self.pending_plc_future = None
             self.phase = 'REQUEST_PLC_TASK'
             self.state_id = RobotStatus.STATE_WAITING_PLC_COMMAND
 
@@ -485,7 +491,10 @@ class HybridMissionNode(Node):
         else:
             err = self.fork_cmd_pos - self.fork_pos
             self.fork_err_int = max(-0.4, min(0.4, self.fork_err_int + err * self.control_dt))
-            ff = 95.0 if (self.is_loaded or self.phase == 'PICKING_UP') else 50.0
+            if self.target_fork_height <= 0.005:
+                ff = 0.0
+            else:
+                ff = 95.0 if (self.is_loaded or self.phase == 'PICKING_UP') else 50.0
             effort = ff + 650.0 * err + 300.0 * self.fork_err_int - 45.0 * self.fork_vel
             effort = max(-150.0, min(550.0, effort))
 
@@ -625,7 +634,7 @@ class HybridMissionNode(Node):
             self.stop_robot()
             return
 
-        if self.phase not in ('IDLE', 'CHARGING', 'COMPLETED'):
+        if self.phase not in ('IDLE', 'CHARGING', 'COMPLETED', 'ALL_COMPLETED', 'WAIT_NEXT_MISSION'):
             self.battery_pct = max(5.0, self.battery_pct - self.battery_drain * self.control_dt)
 
         # Madde 6.2.4: Batarya %20 altına düştüğünde yüksüz ve Sol Bölgedeyse doğrudan şarja git!
@@ -634,7 +643,9 @@ class HybridMissionNode(Node):
                 not self.going_to_charger and
                 not self.is_loaded and
                 not self.is_in_right_zone() and
-                self.phase not in ('IDLE', 'GO_TO_CHARGER', 'CHARGING', 'WAIT_DOOR_RET', 'PASS_DOOR_RET')):
+                self.phase not in (
+                    'IDLE', 'ALL_COMPLETED', 'GO_TO_CHARGER', 'CHARGING', 'WAIT_DOOR_RET', 'PASS_DOOR_RET'
+                )):
             self.get_logger().warn(
                 f'[OTOMATİK ŞARJ] Batarya kritik seviyede (%{self.battery_pct:.1f} < %20)! '
                 'Robot yüksüz ve sol bölgede olduğu için doğrudan Şarj İstasyonuna yöneliyor.'
@@ -672,6 +683,18 @@ class HybridMissionNode(Node):
                     self.state_id = RobotStatus.STATE_TASK_PROCESSING
                     self.assign_route(self.current_node, self.pickup_target)
                     self.phase = 'GO_TO_PICKUP'
+                elif res and res.command == 'ALL_MISSIONS_COMPLETED':
+                    self.plc_connected = True
+                    self.last_plc_rx = res.message
+                    self.pickup_target = ''
+                    self.dropoff_target = ''
+                    self.active_route = []
+                    self.phase = 'ALL_COMPLETED'
+                    self.state_id = RobotStatus.STATE_IDLE
+                    self.get_logger().info(
+                        f'[TÜM GÖREVLER TAMAMLANDI] Toplam {self.completed_missions} palet taşındı. '
+                        'Forklift START bekleme alanında hazır.'
+                    )
                 else:
                     self.state_id = RobotStatus.STATE_FAULT
             elif (time.monotonic() - self.plc_req_start_time) > self.plc_timeout_sec:
@@ -832,14 +855,34 @@ class HybridMissionNode(Node):
             self.state_id = RobotStatus.STATE_RETURNING_HOME
             if self.execute_route_step():
                 self.stop_robot()
+                self.command_fork_height(0.0)
+                self.completed_missions += 1
                 self.send_plc_request('AT_WAITING_AREA')
                 self.pending_plc_future = None
-                self.last_plc_rx = 'MISSION_COMPLETED_ACK (Bekleme Noktasına Varıldı)'
-                self.phase = 'COMPLETED'
+                self.door_open_confirmed = False
+                self.goal_yaw_override = None
+                self.load_delivered_flag = False
+                self.last_plc_rx = f'MISSION_COMPLETED_ACK (Görev #{self.completed_missions} - Bekleme Noktasına Varıldı)'
                 self.state_id = RobotStatus.STATE_IDLE
                 self.get_logger().info(
-                    '[GÖREV TAMAMLANDI] Forklift başlangıç/bekleme alanına döndü ve PLC\'ye bildirdi!'
+                    f'[GÖREV #{self.completed_missions} TAMAMLANDI] '
+                    'Forklift başlangıç/bekleme alanına döndü ve PLC\'ye bildirdi!'
                 )
+                if self.auto_chain_missions:
+                    self.phase = 'WAIT_NEXT_MISSION'
+                    self.phase_timer = 0.0
+                else:
+                    self.phase = 'COMPLETED'
+
+        elif self.phase == 'WAIT_NEXT_MISSION':
+            self.state_id = RobotStatus.STATE_IDLE
+            self.stop_robot()
+            self.phase_timer += self.control_dt
+            if self.phase_timer >= self.next_mission_delay_sec:
+                self.plc_req_start_time = time.monotonic()
+                self.pending_plc_future = None
+                self.phase = 'REQUEST_PLC_TASK'
+                self.state_id = RobotStatus.STATE_WAITING_PLC_COMMAND
 
         elif self.phase == 'GO_TO_CHARGER':
             self.state_id = RobotStatus.STATE_RETURNING_HOME
@@ -869,7 +912,7 @@ class HybridMissionNode(Node):
                     self.phase = 'GO_TO_START'
                     self.state_id = RobotStatus.STATE_RETURNING_HOME
 
-        elif self.phase == 'COMPLETED':
+        elif self.phase in ('COMPLETED', 'ALL_COMPLETED'):
             self.state_id = RobotStatus.STATE_IDLE
             self.stop_robot()
 

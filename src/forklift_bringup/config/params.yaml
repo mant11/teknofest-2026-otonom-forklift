@@ -27,6 +27,7 @@ plc_server_sim_node:
     door_open_delay_sec: 1.5
     force_pickup: ""
     force_dropoff: ""
+    sequential_tasks: false
 
 hybrid_mission_node:
   ros__parameters:
@@ -36,6 +37,8 @@ hybrid_mission_node:
     spawn_yaw: 1.57079632679
     publish_map_odom_tf: true
     auto_start_mission: true
+    auto_chain_missions: true
+    next_mission_delay_sec: 2.0
     max_linear_speed: 0.52
     docking_speed: 0.20
     max_angular_speed: 0.85
