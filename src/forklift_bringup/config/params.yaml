@@ -15,7 +15,7 @@ obstacle_monitor_node:
     resume_distance_m: 0.65
     front_half_angle_deg: 30.0
     rear_half_angle_deg: 25.0
-    min_valid_range_m: 0.35
+    min_valid_range_m: 0.18
     rear_mask_range_m: 1.15
     scan_timeout_sec: 3.0
 

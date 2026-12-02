@@ -30,7 +30,7 @@ class ObstacleMonitorNode(Node):
         self.declare_parameter('resume_distance_m', 0.65)
         self.declare_parameter('front_half_angle_deg', 30.0)
         self.declare_parameter('rear_half_angle_deg', 25.0)
-        self.declare_parameter('min_valid_range_m', 0.35)
+        self.declare_parameter('min_valid_range_m', 0.18)
         self.declare_parameter('rear_mask_range_m', 1.15)
         self.declare_parameter('scan_timeout_sec', 3.0)
 

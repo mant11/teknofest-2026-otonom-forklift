@@ -192,6 +192,7 @@ class HybridMissionNode(Node):
         self.fork_cmd_pos = 0.0
         self.fork_err_int = 0.0
         self.target_fork_height = 0.0
+        self.estop_fork_hold_pos = 0.0
         self.fork_pub_counter = 0
 
         self.robot_x = self.spawn_x
@@ -397,11 +398,17 @@ class HybridMissionNode(Node):
         if msg.data and not self.emergency_stop_active:
             self.emergency_stop_active = True
             self.prev_state_before_stop = self.state_id
+            self.estop_fork_hold_pos = max(0.0, min(0.18, self.fork_pos))
             self.state_id = RobotStatus.STATE_EMERGENCY_STOP
             self.stop_robot()
-            self.get_logger().error('[ACİL STOP] Acil durdurma butonuna basıldı! Tüm motorlar durduruldu.')
+            self.get_logger().error(
+                f'[ACİL STOP] Acil durdurma butonuna basıldı! Tekerlekler durduruldu, '
+                f'çatal hidrolik freni {self.estop_fork_hold_pos*100:.1f} cm seviyesinde kilitlendi.'
+            )
         elif not msg.data and self.emergency_stop_active:
             self.emergency_stop_active = False
+            self.fork_cmd_pos = max(0.0, min(0.18, self.fork_pos))
+            self.plc_req_start_time = time.monotonic()
             self.state_id = self.prev_state_before_stop
             self.get_logger().info('[ACİL STOP KALDIRILDI] Sistem güvenli duruma döndü.')
 
@@ -417,7 +424,8 @@ class HybridMissionNode(Node):
         self.pub_cmd_vel.publish(msg)
 
     def start_cmd_cb(self, msg: Bool):
-        if msg.data and self.phase in ('IDLE', 'COMPLETED', 'ALL_COMPLETED', 'WAIT_NEXT_MISSION'):
+        if (msg.data and self.odom_received and not self.emergency_stop_active and
+                self.phase in ('IDLE', 'COMPLETED', 'ALL_COMPLETED', 'WAIT_NEXT_MISSION')):
             self.mission_start_time = time.monotonic()
             self.plc_req_start_time = time.monotonic()
             self.load_delivered_flag = False
@@ -476,22 +484,28 @@ class HybridMissionNode(Node):
         self.target_fork_height = max(0.0, min(0.18, float(height_m)))
         self.update_fork_effort_control()
 
-    def update_fork_effort_control(self):
+    def update_fork_effort_control(self, hold_pos=None):
         """Kapalı çevrim PID + yerçekimi ileri beslemeli çatal kuvvet kontrolcüsü."""
-        max_step = 0.15 * self.control_dt
-        diff = self.target_fork_height - self.fork_cmd_pos
-        if abs(diff) <= max_step:
-            self.fork_cmd_pos = self.target_fork_height
+        if hold_pos is not None:
+            # Acil stop hidrolik kilidi: mevcut yüksekliği düşürmeden sabit tut
+            target_pos = max(0.0, min(0.18, float(hold_pos)))
+            self.fork_cmd_pos = target_pos
         else:
-            self.fork_cmd_pos += math.copysign(max_step, diff)
+            target_pos = self.target_fork_height
+            max_step = 0.15 * self.control_dt
+            diff = target_pos - self.fork_cmd_pos
+            if abs(diff) <= max_step:
+                self.fork_cmd_pos = target_pos
+            else:
+                self.fork_cmd_pos += math.copysign(max_step, diff)
 
-        if self.target_fork_height <= 0.005 and self.fork_pos <= 0.005:
+        if target_pos <= 0.005 and self.fork_pos <= 0.005:
             self.fork_err_int = 0.0
             effort = 0.0
         else:
             err = self.fork_cmd_pos - self.fork_pos
             self.fork_err_int = max(-0.4, min(0.4, self.fork_err_int + err * self.control_dt))
-            if self.target_fork_height <= 0.005:
+            if target_pos <= 0.005:
                 ff = 0.0
             else:
                 ff = 95.0 if (self.is_loaded or self.phase == 'PICKING_UP') else 50.0
@@ -618,10 +632,10 @@ class HybridMissionNode(Node):
 
         if self.emergency_stop_active:
             self.state_id = RobotStatus.STATE_EMERGENCY_STOP
+            self.plc_req_start_time = time.monotonic()
             self.stop_robot()
-            stop_fork = Float64MultiArray()
-            stop_fork.data = [0.0]
-            self.pub_fork.publish(stop_fork)
+            # Hidrolik kilit: E-Stop sırasında asılı yükün yere düşmesini engeller
+            self.update_fork_effort_control(hold_pos=self.estop_fork_hold_pos)
             return
 
         # 20 Hz kapalı çevrim çatal yükseklik takibi (hem otomatik hem manuel modda çalışır)
@@ -631,6 +645,7 @@ class HybridMissionNode(Node):
             return
 
         if self.obstacle_detected:
+            self.plc_req_start_time = time.monotonic()
             self.stop_robot()
             return
 
