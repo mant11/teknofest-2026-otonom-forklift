@@ -29,7 +29,7 @@ plc_server_sim_node:
     use_sim_time: true
     tcp_host: "0.0.0.0"
     tcp_port: 5020
-    door_open_delay_sec: 0.9
+    door_open_delay_sec: 0.6
     force_pickup: ""
     force_dropoff: ""
     sequential_tasks: false
@@ -43,13 +43,13 @@ hybrid_mission_node:
     publish_map_odom_tf: true
     auto_start_mission: true
     auto_chain_missions: true
-    next_mission_delay_sec: 0.8
+    next_mission_delay_sec: 0.5
     mission_mode: "advanced_abcd"
     mission_config_file: ""
     rated_payload_kg: 75.0
-    max_linear_speed: 0.78
-    docking_speed: 0.30
-    max_angular_speed: 1.20
+    max_linear_speed: 0.92
+    docking_speed: 0.36
+    max_angular_speed: 1.45
     position_tolerance_m: 0.035
     heading_tolerance_deg: 2.0
     battery_drain_per_sec: 0.12

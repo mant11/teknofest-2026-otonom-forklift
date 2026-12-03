@@ -463,10 +463,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           <button onclick="sendCtrl('low_battery')">Batarya %18</button>
         </div>
         <div class="btn-row">
-          <button class="mbtn" disabled onclick="sendManual(0.35,0)">İleri</button>
-          <button class="mbtn" disabled onclick="sendManual(-0.28,0)">Geri</button>
-          <button class="mbtn" disabled onclick="sendManual(0,0.65)">Sol</button>
-          <button class="mbtn" disabled onclick="sendManual(0,-0.65)">Sağ</button>
+          <button class="mbtn" disabled onclick="sendManual(0.42,0)">İleri</button>
+          <button class="mbtn" disabled onclick="sendManual(-0.32,0)">Geri</button>
+          <button class="mbtn" disabled onclick="sendManual(0,0.78)">Sol</button>
+          <button class="mbtn" disabled onclick="sendManual(0,-0.78)">Sağ</button>
           <button class="mbtn" disabled onclick="sendManual(0,0)">Dur</button>
           <button class="mbtn" disabled onclick="sendFork(0.15)">Çatal Kaldır</button>
           <button class="mbtn" disabled onclick="sendFork(0.0)">Çatal İndir</button>
@@ -1117,9 +1117,9 @@ async function pollVideos() {
 }
 
 window.addEventListener('resize', renderCanvas);
-setInterval(pollState, 120);
-setInterval(pollMap, 450);
-setInterval(pollVideos, 1500);
+setInterval(pollState, 90);
+setInterval(pollMap, 320);
+setInterval(pollVideos, 1200);
 pollMap();
 pollState();
 pollVideos();

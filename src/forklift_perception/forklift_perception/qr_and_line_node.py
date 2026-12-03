@@ -255,7 +255,7 @@ class QrAndLineNode(Node):
         konisine girdiğinde bottom_camera_optical_frame referansında tam 3B bağıl
         konum ve yönelimini (x, y, z, yaw) hesaplar ve yayınlar.
         """
-        # Alt kameranın base_link'e göre düzeltilmiş konumu: x = -0.25 m, y = 0.0 m, z = 0.06 m (yerden)
+        # Alt kameranın base_link'e göre montaj konumu: x = -0.25 m, y = 0.0 m, z = 0.06 m (yerden)
         cam_world_x = self.robot_x - 0.25 * math.cos(self.robot_yaw)
         cam_world_y = self.robot_y - 0.25 * math.sin(self.robot_yaw)
         cam_z = 0.06

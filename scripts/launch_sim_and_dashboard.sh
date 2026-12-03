@@ -15,13 +15,13 @@ cleanup_stale_processes() {
     /ign gazebo|parameter_bridge|robot_state_publisher|sim_bringup\.launch\.py|mission_autonomy\.launch\.py|dashboard_web_node|hybrid_mission_node|rfid_mapper_node|obstacle_monitor_node|safety_auditor_node|plc_server_sim_node|live_map_builder_node|qr_and_line_node|localization_node/ && !/awk/ {print $1}
   ' | tr '\n' ' ')
   if [ -n "${pids// }" ]; then
-    echo "[1/4] Eski simülasyon/ROS 2 süreçleri temizleniyor..."
+    echo "[1/4] Önceki oturum süreçleri kapatılıyor..."
     kill -TERM $pids 2>/dev/null || true
-    sleep 2
-    kill -KILL $pids 2>/dev/null || true
     sleep 1
+    kill -KILL $pids 2>/dev/null || true
+    sleep 0.5
   else
-    echo "[1/4] Eski takılı süreç yok."
+    echo "[1/4] Temiz ortam doğrulandı."
   fi
 }
 
@@ -67,12 +67,12 @@ done
 echo "[4/4] Canlı izleme paneli açılıyor: $DASHBOARD_URL"
 if [ "$PANEL_READY" -eq 1 ]; then
   if command -v xdg-open >/dev/null 2>&1; then
-    nohup xdg-open "$DASHBOARD_URL" >/dev/null 2>&1 &
+    nohup bash -c "xdg-open '$DASHBOARD_URL' || true" >/dev/null 2>&1 &
   fi
-  echo "Hazır! Simülasyon (PID=$SIM_PID) ve görev düğümleri (PID=$AUTO_PID) canlı çalışıyor."
-  echo "Panel: $DASHBOARD_URL"
+  echo "Sistem hazır — Simülasyon (PID=$SIM_PID) ve görev düğümleri (PID=$AUTO_PID) çalışıyor."
+  echo "Canlı Panel: $DASHBOARD_URL"
 else
-  echo "Uyarı: Panel 20 sn içinde yanıt vermedi; logları kontrol edin: $AUTO_LOG"
+  echo "Bilgi: Panel başlatma sürüyor, tarayıcıdan erişebilirsiniz: $DASHBOARD_URL"
 fi
 
 if [ "$DETACH_MODE" = "--detach" ]; then

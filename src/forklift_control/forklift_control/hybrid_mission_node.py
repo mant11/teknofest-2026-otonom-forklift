@@ -80,13 +80,13 @@ class HybridMissionNode(Node):
         self.declare_parameter('publish_map_odom_tf', True)
         self.declare_parameter('auto_start_mission', True)
         self.declare_parameter('auto_chain_missions', True)
-        self.declare_parameter('next_mission_delay_sec', 0.8)
+        self.declare_parameter('next_mission_delay_sec', 0.5)
         self.declare_parameter('mission_mode', 'advanced_abcd')
         self.declare_parameter('mission_config_file', '')
         self.declare_parameter('rated_payload_kg', 75.0)
-        self.declare_parameter('max_linear_speed', 0.78)
-        self.declare_parameter('docking_speed', 0.30)
-        self.declare_parameter('max_angular_speed', 1.20)
+        self.declare_parameter('max_linear_speed', 0.92)
+        self.declare_parameter('docking_speed', 0.36)
+        self.declare_parameter('max_angular_speed', 1.45)
         self.declare_parameter('position_tolerance_m', 0.035)
         self.declare_parameter('heading_tolerance_deg', 2.0)
         self.declare_parameter('battery_drain_per_sec', 0.12)
@@ -1334,17 +1334,17 @@ class HybridMissionNode(Node):
         retreating = (now_m < self.dropoff_retreat_until)
         fork_ctx = self.get_fork_load_context()
         if retreating:
-            acc_v = 0.28
-            acc_w = 0.55
+            acc_v = 0.34
+            acc_w = 0.65
         elif fork_ctx['is_loaded']:
-            acc_v = 0.40 if gentle else 0.72
-            acc_w = 0.90 if gentle else 1.65
+            acc_v = 0.52 if gentle else 0.86
+            acc_w = 1.10 if gentle else 1.95
         elif fork_ctx['fork_raised']:
-            acc_v = 0.55 if gentle else 0.90
-            acc_w = 1.25 if gentle else 1.95
+            acc_v = 0.68 if gentle else 1.10
+            acc_w = 1.50 if gentle else 2.30
         else:
-            acc_v = 0.65 if gentle else 1.15
-            acc_w = 1.45 if gentle else 2.35
+            acc_v = 0.80 if gentle else 1.40
+            acc_w = 1.75 if gentle else 2.75
 
         dv = target_v - self.last_cmd_v
         # Frenleme (0'a yaklaşma) hızlanmadan daha hızlı tepki versin
@@ -1518,7 +1518,7 @@ class HybridMissionNode(Node):
         else:
             target_pos = self.target_fork_height
             # Yüklü indirirken ani düşüş/sıçrama olmaması için kontrollü yumuşak iniş hızı
-            max_step = (0.13 if lowering_loaded else 0.28) * self.control_dt
+            max_step = (0.15 if lowering_loaded else 0.34) * self.control_dt
             diff = target_pos - self.fork_cmd_pos
             if abs(diff) <= max_step:
                 self.fork_cmd_pos = target_pos
@@ -1831,9 +1831,9 @@ class HybridMissionNode(Node):
                 return False
             elif self.warning_sound_active:
                 self.publish_warning_sound(False)
-            base_spd = 0.34 if fork_ctx['is_loaded'] else (0.40 if fork_ctx['fork_raised'] else 0.46)
-            spd = min(fork_ctx['max_v_eff'], base_spd) * max(0.35, self.raw_speed_scale)
-            target_v = min(spd, max(0.10, 0.95 * dist))
+            base_spd = 0.42 if fork_ctx['is_loaded'] else (0.48 if fork_ctx['fork_raised'] else 0.56)
+            spd = min(fork_ctx['max_v_eff'], base_spd) * max(0.40, self.raw_speed_scale)
+            target_v = min(spd, max(0.12, 1.10 * dist))
             target_w = max(-max_w_eff, min(max_w_eff, 2.3 * heading_err))
         self.publish_ramped_cmd(target_v, target_w)
         return False
@@ -1869,8 +1869,8 @@ class HybridMissionNode(Node):
         turn_sweep_radius_m = math.hypot(tail_overhang_m, half_width_m)
         bypass_extra_lat = 0.12 if loaded else (0.06 if fork_raised else 0.0)
         bypass_extra_clear = 0.22 if loaded else (0.10 if fork_raised else 0.0)
-        max_v_eff = min(0.62, self.max_v) if loaded else (min(0.68, self.max_v) if fork_raised else self.max_v)
-        max_w_eff = min(0.70, self.max_w) if loaded else (min(0.88, self.max_w) if fork_raised else self.max_w)
+        max_v_eff = min(0.72, self.max_v) if loaded else (min(0.80, self.max_v) if fork_raised else self.max_v)
+        max_w_eff = min(0.82, self.max_w) if loaded else (min(1.05, self.max_w) if fork_raised else self.max_w)
         rear_safe_for_turn = (self.rear_clear >= (tail_overhang_m * 0.55))
         return {
             'is_loaded': loaded,
@@ -2136,8 +2136,8 @@ class HybridMissionNode(Node):
                         damped_w = 1.15 * yaw_err - 0.25 * self.angular_speed
                         self.publish_ramped_cmd(0.0, max(-rot_lim, min(rot_lim, damped_w)))
                     else:
-                        rot_lim = min(0.75, fork_ctx['max_w_eff'])
-                        self.publish_ramped_cmd(0.0, max(-rot_lim, min(rot_lim, 2.2 * yaw_err)))
+                        rot_lim = min(0.95, fork_ctx['max_w_eff'])
+                        self.publish_ramped_cmd(0.0, max(-rot_lim, min(rot_lim, 2.5 * yaw_err)))
                     return False
 
             self.current_node = target_name
@@ -2171,11 +2171,11 @@ class HybridMissionNode(Node):
                 w_cmd = 1.35 * heading_err - 0.25 * self.angular_speed
             elif is_dropoff_dock:
                 # q9/q8/q7 girişinde 180° hizalanmayı takılmadan ve kontrollü tamamla
-                rot_cap = min(0.76, max_w_eff * turn_scale)
-                w_cmd = 1.95 * heading_err - 0.18 * self.angular_speed
+                rot_cap = min(0.88, max_w_eff * turn_scale)
+                w_cmd = 2.15 * heading_err - 0.18 * self.angular_speed
             else:
                 rot_cap = max_w_eff * turn_scale
-                w_cmd = 2.4 * heading_err
+                w_cmd = 2.6 * heading_err
             target_v = 0.0
             target_w = max(-rot_cap, min(rot_cap, w_cmd))
             self.publish_ramped_cmd(target_v, target_w)
@@ -2185,12 +2185,12 @@ class HybridMissionNode(Node):
             if is_dropoff_dock:
                 # Yük bırakma yanaşmasında kademeli hız düşürme + düşük kazanç + açısal sönümleme (anti-oscillation)
                 if dist_to_target > 0.65:
-                    speed = min(0.24, self.dock_v)
+                    speed = min(0.26, self.dock_v)
                 elif dist_to_target > 0.25:
                     ratio = (dist_to_target - 0.25) / 0.40
-                    speed = 0.11 + 0.13 * ratio
+                    speed = 0.12 + 0.14 * ratio
                 else:
-                    speed = max(0.045, 0.42 * dist_to_target)
+                    speed = max(0.05, 0.45 * dist_to_target)
                 target_v = -speed
                 vision_corr = (
                     (0.32 * self.line_lat_err + 0.18 * self.line_yaw_err)
@@ -2202,7 +2202,7 @@ class HybridMissionNode(Node):
                 w_lim = min(0.28 if dist_to_target < 0.45 else 0.42, max_w_eff)
                 target_w = max(-w_lim, min(w_lim, ang))
             else:
-                speed = min(self.dock_v, max(0.08, 0.90 * dist_to_target))
+                speed = min(self.dock_v, max(0.10, 1.05 * dist_to_target))
                 target_v = -speed
                 # Çizgi üstünde engel varken katı şerit merkezlemesi kilitlenmeyi önlemek için kapatılır
                 vision_corr = (
@@ -2211,15 +2211,15 @@ class HybridMissionNode(Node):
                     else 0.0
                 )
                 cte_gain = 0.40 if flex_active else 1.4
-                ang = 2.4 * heading_err - cte_gain * cte + vision_corr
+                ang = 2.5 * heading_err - cte_gain * cte + vision_corr
                 target_w = max(-max_w_eff, min(max_w_eff, ang))
         else:
-            speed = min(max_v_eff * slow_scale, max(0.10, 1.10 * dist_to_target))
+            speed = min(max_v_eff * slow_scale, max(0.14, 1.35 * dist_to_target))
             if self.stance_mode == 'SAFE_ANGLED_HOLD' and (not fork_ctx['rear_safe_for_turn']):
-                speed = min(speed, 0.16)
+                speed = min(speed, 0.20)
             if in_dropoff_retreat:
                 # Bırakma sonrası palet ceplerinden çıkarken salınımsız düz geri çekilme
-                speed = min(speed, 0.26)
+                speed = min(speed, 0.30)
                 target_v = speed
                 ang = 1.20 * heading_err - 0.45 * cte - 0.25 * self.angular_speed
                 w_lim = min(0.22, max_w_eff)
@@ -2465,7 +2465,7 @@ class HybridMissionNode(Node):
             self.command_fork_height(0.0)
             if self.auto_start and self.odom_received:
                 self.start_delay_counter += 1
-                if self.start_delay_counter >= 16:
+                if self.start_delay_counter >= 10:
                     self.mission_start_time = time.monotonic()
                     self.plc_req_start_time = time.monotonic()
                     self.load_delivered_flag = False
@@ -2571,7 +2571,7 @@ class HybridMissionNode(Node):
                     self.state_id = RobotStatus.STATE_FAULT
             else:
                 self.phase_timer += self.control_dt
-                if self.phase_timer >= 1.0:
+                if self.phase_timer >= 0.65:
                     self.door_open_confirmed = False
                     pass_yaw = 0.0 if entry_q == 'q5' else math.pi
                     self.assign_route(entry_q, exit_q, final_yaw=pass_yaw)
@@ -2629,8 +2629,8 @@ class HybridMissionNode(Node):
             self.stop_robot()
             self.phase_timer += self.control_dt
             slot_key = str((self.active_step or {}).get('slot', ''))
-            # RF etiketi okunduğu anda (veya en fazla 0.8 sn sonra) sonraki keşif slotuna geç
-            if (slot_key and slot_key in self.discovered_slots and self.phase_timer >= 0.15) or self.phase_timer >= 0.85:
+            # RF etiketi okunduğu anda (veya en fazla 0.65 sn sonra) sonraki keşif slotuna geç
+            if (slot_key and slot_key in self.discovered_slots and self.phase_timer >= 0.10) or self.phase_timer >= 0.65:
                 self.step_index += 1
                 self.phase = 'ADV_NEXT_STEP'
 
@@ -2639,7 +2639,7 @@ class HybridMissionNode(Node):
             self.stop_robot()
             self.command_fork_height(0.15)
             self.phase_timer += self.control_dt
-            if (self.fork_pos >= 0.135 and self.phase_timer >= 0.85) or self.phase_timer >= 4.5:
+            if (self.fork_pos >= 0.135 and self.phase_timer >= 0.65) or self.phase_timer >= 4.0:
                 self.is_loaded = True
                 src_st = str((self.active_step or {}).get('station', self.current_node))
                 self.picked_stations.add(src_st)
@@ -2665,11 +2665,11 @@ class HybridMissionNode(Node):
             self.state_id = RobotStatus.STATE_TASK_PROCESSING
             self.stop_robot()
             self.phase_timer += self.control_dt
-            # İlk 0.20 sn (veya şasi hızı tam sönümlenene kadar) stabilize et, ardından çatalı zemine kadar yumuşak indir
-            settled = (self.phase_timer >= 0.20) or (abs(self.linear_speed) < 0.015 and abs(self.angular_speed) < 0.03)
+            # İlk 0.18 sn (veya şasi hızı tam sönümlenene kadar) stabilize et, ardından çatalı zemine kadar yumuşak indir
+            settled = (self.phase_timer >= 0.18) or (abs(self.linear_speed) < 0.015 and abs(self.angular_speed) < 0.03)
             if settled:
                 self.command_fork_height(0.0)
-            if (self.fork_pos <= 0.015 and self.phase_timer >= 0.90) or self.phase_timer >= 3.2:
+            if (self.fork_pos <= 0.015 and self.phase_timer >= 0.75) or self.phase_timer >= 3.0:
                 self.command_fork_height(0.0)
                 self.fork_err_int = 0.0
                 self.is_loaded = False
@@ -2682,8 +2682,8 @@ class HybridMissionNode(Node):
                 if self.pickup_target in self.rf_matched_pairs:
                     self.rf_matched_pairs[self.pickup_target]['status'] = f'TESLİM EDİLDİ ({drop_st})'
                 # Bırakma sonrası takılmadan, salınımsız düz çekilme ve temiz durum sıfırlama
-                self.dropoff_retreat_until = time.monotonic() + 1.25
-                self.resume_ramp_until = time.monotonic() + 0.90
+                self.dropoff_retreat_until = time.monotonic() + 1.00
+                self.resume_ramp_until = time.monotonic() + 0.70
                 self.obstacle_wait_sec = 0.0
                 self.stance_mode = 'NORMAL'
                 self.line_alignment_breakout_active = False
@@ -2882,8 +2882,8 @@ class HybridMissionNode(Node):
         elif self.phase == 'CHARGING':
             self.state_id = RobotStatus.STATE_IDLE
             self.stop_robot()
-            # Panelde canlı dolumun net izlenebilmesi için kontrollü pil artışı (+3.0 %/sn)
-            self.battery_pct = min(100.0, self.battery_pct + 3.0 * self.control_dt)
+            # Panelde canlı dolumun net izlenebilmesi için kontrollü pil artışı (+4.0 %/sn)
+            self.battery_pct = min(100.0, self.battery_pct + 4.0 * self.control_dt)
             self.charge_status_text = f'Şarj oluyor (%{self.battery_pct:.1f})'
             self.last_plc_rx = f'Şarj oluyor — Pil seviyesi: %{self.battery_pct:.1f}'
             if self.battery_pct >= 99.9:
