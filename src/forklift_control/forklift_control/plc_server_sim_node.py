@@ -23,7 +23,7 @@ class PlcServerSimNode(Node):
 
         self.declare_parameter('tcp_host', '0.0.0.0')
         self.declare_parameter('tcp_port', 5020)
-        self.declare_parameter('door_open_delay_sec', 0.6)
+        self.declare_parameter('door_open_delay_sec', 0.5)
         self.declare_parameter('force_pickup', '')
         self.declare_parameter('force_dropoff', '')
         self.declare_parameter('sequential_tasks', False)
@@ -140,7 +140,7 @@ class PlcServerSimNode(Node):
                 f'Kapı açılıyor ({self.door_open_delay_sec:.1f} sn)...'
             )
             self.set_door_position(1.55)
-            info = f'Kapı ({current_node}) açıldı. GEÇEBİLİRSİN (DOOR_OPEN_PROCEED).'
+            info = f'Kapı ({current_node}) açıldı. Geçiş onaylandı.'
             self.publish_log(info)
             return {
                 'accepted': True,

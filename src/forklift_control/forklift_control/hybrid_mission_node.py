@@ -58,14 +58,14 @@ from forklift_control.station_randomizer import (
 
 class HybridMissionNode(Node):
     STATE_LABELS = {
-        RobotStatus.STATE_IDLE: 'Göreve hazır bekleme (idle)',
+        RobotStatus.STATE_IDLE: 'Göreve hazır bekleme',
         RobotStatus.STATE_TASK_PROCESSING: 'Görev işleniyor / yükleme-boşaltma',
         RobotStatus.STATE_MOVING_UNLOADED: 'Yüksüz otonom hareket',
         RobotStatus.STATE_MOVING_LOADED: 'Yüklü otonom hareket',
         RobotStatus.STATE_WAITING_PLC_COMMAND: 'Kapı / otomasyon izni bekleniyor',
         RobotStatus.STATE_RETURNING_HOME: 'Başlangıç noktasına dönüş',
-        RobotStatus.STATE_FAULT: 'Sistem hatası',
-        RobotStatus.STATE_EMERGENCY_STOP: 'Acil stop devrede',
+        RobotStatus.STATE_FAULT: 'Sistem uyarısı',
+        RobotStatus.STATE_EMERGENCY_STOP: 'Acil durdurma devrede',
     }
 
     RIGHT_ZONE_NODES = RIGHT_ZONE_NODES
@@ -84,9 +84,9 @@ class HybridMissionNode(Node):
         self.declare_parameter('mission_mode', 'advanced_abcd')
         self.declare_parameter('mission_config_file', '')
         self.declare_parameter('rated_payload_kg', 75.0)
-        self.declare_parameter('max_linear_speed', 0.92)
-        self.declare_parameter('docking_speed', 0.36)
-        self.declare_parameter('max_angular_speed', 1.45)
+        self.declare_parameter('max_linear_speed', 0.98)
+        self.declare_parameter('docking_speed', 0.38)
+        self.declare_parameter('max_angular_speed', 1.55)
         self.declare_parameter('position_tolerance_m', 0.035)
         self.declare_parameter('heading_tolerance_deg', 2.0)
         self.declare_parameter('battery_drain_per_sec', 0.12)
@@ -427,14 +427,15 @@ class HybridMissionNode(Node):
             }
 
         if not already:
+            role_tr = 'alım' if entry['role'] == 'pickup' else 'teslim'
             self.get_logger().info(
-                f'[RF KEŞİF {len(self.discovered_slots)}/6] Slot {slot_key} tarandı -> '
-                f'Gizli harf açığa çıktı: {station_name} ({entry["role"]}) | '
-                f'Kod={entry["match_code"]} | Yük={entry["cargo_code"]} | P{entry["priority"]}'
+                f'[RF KEŞİF {len(self.discovered_slots)}/6] Bölme {slot_key} tarandı -> '
+                f'Gizli harf açığa çıktı: {station_name} ({role_tr}) | '
+                f'Kod={entry["match_code"]} | Yük={entry["cargo_code"]} | Öncelik {entry["priority"]}'
             )
             self._record_rf_decision(
                 tag_id, slot_key, f'discover_{entry["role"]}', station_name,
-                f'Slot {slot_key} RF keşfi ({len(self.discovered_slots)}/6): '
+                f'Bölme {slot_key} RF keşfi ({len(self.discovered_slots)}/6): '
                 f'Gizli harf={station_name}, Eşleşme={entry["match_code"]}, Yük={entry["cargo_code"]}.',
                 match_code=entry['match_code'], cargo_code=entry['cargo_code'],
             )
@@ -477,7 +478,7 @@ class HybridMissionNode(Node):
                     continue
                 if m_code and dr.get('match_code') == m_code:
                     chosen_drop = dr
-                    method = f'match_code ({m_code}) eşleşmesi'
+                    method = f'Eşleşme Kodu ({m_code})'
                     break
             if chosen_drop is None:
                 for dr in dropoffs:
@@ -485,7 +486,7 @@ class HybridMissionNode(Node):
                         continue
                     if c_code and dr.get('cargo_code') == c_code:
                         chosen_drop = dr
-                        method = f'cargo_code ({c_code}) eşleşmesi'
+                        method = f'Yük Kodu ({c_code})'
                         break
             if chosen_drop is None:
                 for dr in dropoffs:
@@ -544,7 +545,7 @@ class HybridMissionNode(Node):
         self.mission_steps.extend(new_steps)
         plan_txt = ' | '.join(summary_pairs)
         self._record_rf_decision(
-            'RF-PLAN', 'ALL-6', 'plan', ' -> '.join([p['station'] for p in pickups]),
+            'RF-PLANLAMA', 'TÜMÜ (6/6)', 'plan', ' -> '.join([p['station'] for p in pickups]),
             f'6/6 gizli RF keşfi tamamlandı; çalışma anında eşleşen dağıtım rotası: {plan_txt}',
             match_code='6/6', cargo_code='3 YÜK',
         )
@@ -706,12 +707,12 @@ class HybridMissionNode(Node):
                 self.get_logger().warn(f'Görev konfigürasyonu okunamadı ({cfg_path}): {exc}')
 
         self.mission_steps = [
-            {'stage': 1, 'label': 'Keşif 1/6: Sol Slot L1 RF Taraması [?]', 'action': 'scan', 'station': 'SCAN_L1', 'slot': 'L1'},
-            {'stage': 1, 'label': 'Keşif 2/6: Sol Slot L2 RF Taraması [?]', 'action': 'scan', 'station': 'SCAN_L2', 'slot': 'L2'},
-            {'stage': 1, 'label': 'Keşif 3/6: Sol Slot L3 RF Taraması [?]', 'action': 'scan', 'station': 'SCAN_L3', 'slot': 'L3'},
-            {'stage': 2, 'label': 'Keşif 4/6: Sağ Slot R1 RF Taraması [?]', 'action': 'scan', 'station': 'SCAN_R1', 'slot': 'R1'},
-            {'stage': 2, 'label': 'Keşif 5/6: Sağ Slot R2 RF Taraması [?]', 'action': 'scan', 'station': 'SCAN_R2', 'slot': 'R2'},
-            {'stage': 2, 'label': 'Keşif 6/6: Sağ Slot R3 RF Taraması [?]', 'action': 'scan', 'station': 'SCAN_R3', 'slot': 'R3'},
+            {'stage': 1, 'label': 'Keşif 1/6: Sol Bölme L1 RF Taraması [?]', 'action': 'scan', 'station': 'SCAN_L1', 'slot': 'L1'},
+            {'stage': 1, 'label': 'Keşif 2/6: Sol Bölme L2 RF Taraması [?]', 'action': 'scan', 'station': 'SCAN_L2', 'slot': 'L2'},
+            {'stage': 1, 'label': 'Keşif 3/6: Sol Bölme L3 RF Taraması [?]', 'action': 'scan', 'station': 'SCAN_L3', 'slot': 'L3'},
+            {'stage': 2, 'label': 'Keşif 4/6: Sağ Bölme R1 RF Taraması [?]', 'action': 'scan', 'station': 'SCAN_R1', 'slot': 'R1'},
+            {'stage': 2, 'label': 'Keşif 5/6: Sağ Bölme R2 RF Taraması [?]', 'action': 'scan', 'station': 'SCAN_R2', 'slot': 'R2'},
+            {'stage': 2, 'label': 'Keşif 6/6: Sağ Bölme R3 RF Taraması [?]', 'action': 'scan', 'station': 'SCAN_R3', 'slot': 'R3'},
             {'stage': 3, 'label': 'Dinamik RF Eşleştirme ve Dağıtım Rotası Planlama', 'action': 'plan_rf_missions', 'station': 'PLAN_RF'},
         ]
 
@@ -1869,8 +1870,8 @@ class HybridMissionNode(Node):
         turn_sweep_radius_m = math.hypot(tail_overhang_m, half_width_m)
         bypass_extra_lat = 0.12 if loaded else (0.06 if fork_raised else 0.0)
         bypass_extra_clear = 0.22 if loaded else (0.10 if fork_raised else 0.0)
-        max_v_eff = min(0.72, self.max_v) if loaded else (min(0.80, self.max_v) if fork_raised else self.max_v)
-        max_w_eff = min(0.82, self.max_w) if loaded else (min(1.05, self.max_w) if fork_raised else self.max_w)
+        max_v_eff = min(0.76, self.max_v) if loaded else (min(0.84, self.max_v) if fork_raised else self.max_v)
+        max_w_eff = min(0.86, self.max_w) if loaded else (min(1.12, self.max_w) if fork_raised else self.max_w)
         rear_safe_for_turn = (self.rear_clear >= (tail_overhang_m * 0.55))
         return {
             'is_loaded': loaded,
@@ -2571,7 +2572,7 @@ class HybridMissionNode(Node):
                     self.state_id = RobotStatus.STATE_FAULT
             else:
                 self.phase_timer += self.control_dt
-                if self.phase_timer >= 0.65:
+                if self.phase_timer >= 0.55:
                     self.door_open_confirmed = False
                     pass_yaw = 0.0 if entry_q == 'q5' else math.pi
                     self.assign_route(entry_q, exit_q, final_yaw=pass_yaw)

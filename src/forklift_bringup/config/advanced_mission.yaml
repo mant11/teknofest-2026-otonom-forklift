@@ -12,14 +12,14 @@ rf_dynamic_routing: true
 
 steps:
   # 1. Aşama: Boş yükte sol alım bölgesi RF keşif taraması (harfler okunana kadar gizli '?')
-  - {stage: 1, label: "Keşif 1/6: Sol Slot L1 RF Taraması [?]",  action: "scan", station: "SCAN_L1", slot: "L1", enabled: true}
-  - {stage: 1, label: "Keşif 2/6: Sol Slot L2 RF Taraması [?]",  action: "scan", station: "SCAN_L2", slot: "L2", enabled: true}
-  - {stage: 1, label: "Keşif 3/6: Sol Slot L3 RF Taraması [?]",  action: "scan", station: "SCAN_L3", slot: "L3", enabled: true}
+  - {stage: 1, label: "Keşif 1/6: Sol Bölme L1 RF Taraması [?]",  action: "scan", station: "SCAN_L1", slot: "L1", enabled: true}
+  - {stage: 1, label: "Keşif 2/6: Sol Bölme L2 RF Taraması [?]",  action: "scan", station: "SCAN_L2", slot: "L2", enabled: true}
+  - {stage: 1, label: "Keşif 3/6: Sol Bölme L3 RF Taraması [?]",  action: "scan", station: "SCAN_L3", slot: "L3", enabled: true}
 
   # 2. Aşama: Boş yükte kapıdan geçip sağ teslim bölgesi RF keşif taraması
-  - {stage: 2, label: "Keşif 4/6: Sağ Slot R1 RF Taraması [?]",  action: "scan", station: "SCAN_R1", slot: "R1", enabled: true}
-  - {stage: 2, label: "Keşif 5/6: Sağ Slot R2 RF Taraması [?]",  action: "scan", station: "SCAN_R2", slot: "R2", enabled: true}
-  - {stage: 2, label: "Keşif 6/6: Sağ Slot R3 RF Taraması [?]",  action: "scan", station: "SCAN_R3", slot: "R3", enabled: true}
+  - {stage: 2, label: "Keşif 4/6: Sağ Bölme R1 RF Taraması [?]",  action: "scan", station: "SCAN_R1", slot: "R1", enabled: true}
+  - {stage: 2, label: "Keşif 5/6: Sağ Bölme R2 RF Taraması [?]",  action: "scan", station: "SCAN_R2", slot: "R2", enabled: true}
+  - {stage: 2, label: "Keşif 6/6: Sağ Bölme R3 RF Taraması [?]",  action: "scan", station: "SCAN_R3", slot: "R3", enabled: true}
 
   # 3. Aşama: Okunan RF etiketlerinden dinamik eşleştirme ve dağıtım görev kuyruğu üretimi
   - {stage: 3, label: "Dinamik RF Eşleştirme ve Dağıtım Rotası Planlama", action: "plan_rf_missions", station: "PLAN_RF", enabled: true}

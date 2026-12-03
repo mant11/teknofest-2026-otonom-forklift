@@ -115,14 +115,14 @@ class ForkliftDashboardApp:
         state_box.pack(fill=tk.X, pady=4)
 
         self.lbl_state = tk.Label(
-            state_box, text='a) Göreve hazır bekleme durumu (idle)',
+            state_box, text='a) Göreve hazır bekleme durumu',
             bg='#282c34', fg='#98c379', font=('Arial', 12, 'bold'), anchor='w'
         )
         self.lbl_state.pack(fill=tk.X)
 
         self.lbl_metrics = tk.Label(
             state_box,
-            text='Bulunduğu Düğüm: START | Batarya: %100.0 | Yük Durumu: YÜKSÜZ | Süre: 0.0 sn',
+            text='Bulunduğu Düğüm: BAŞLANGIÇ | Batarya: %100.0 | Yük Durumu: YÜKSÜZ | Süre: 0.0 sn',
             bg='#282c34', fg='white', font=('Arial', 10), anchor='w'
         )
         self.lbl_metrics.pack(fill=tk.X, pady=2)
@@ -178,7 +178,7 @@ class ForkliftDashboardApp:
         self.lbl_qr.pack(fill=tk.X)
 
         self.lbl_qr_pose = tk.Label(
-            qr_box, text='Kamera Çerçevesinde Konum (bottom_camera_optical_frame): X=0.000 m, Y=0.000 m, Z=0.000 m, Yaw=0.0°',
+            qr_box, text='Kamera Çerçevesinde Konum: X=0.000 m, Y=0.000 m, Z=0.000 m, Yön=0.0°',
             bg='#282c34', fg='white', font=('Arial', 9), anchor='w'
         )
         self.lbl_qr_pose.pack(fill=tk.X)
@@ -227,7 +227,7 @@ class ForkliftDashboardApp:
         btn_estop_frame = tk.Frame(sw_box, bg='#282c34')
         btn_estop_frame.pack(fill=tk.X, pady=4)
         tk.Button(
-            btn_estop_frame, text='ACİL STOP (E-STOP BAS)', bg='#e06c75', fg='white',
+            btn_estop_frame, text='ACİL DURDURMA (AKTİF ET)', bg='#e06c75', fg='white',
             font=('Arial', 10, 'bold'), command=lambda: self.node.set_estop(True)
         ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
         tk.Button(

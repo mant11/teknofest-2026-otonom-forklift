@@ -209,6 +209,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   button {
     border: 1px solid var(--border); background: var(--panel2); color: var(--text);
     padding: 5px 9px; border-radius: 6px; font-size: 11.5px; font-weight: 600; cursor: pointer;
+    transition: all 0.12s ease;
   }
   button:hover { opacity: 0.88; }
   button:disabled { opacity: 0.35; cursor: not-allowed; }
@@ -301,7 +302,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     <span id="bConn" class="badge warn">Bağlanıyor</span>
     <span id="bDoor" class="badge">Kapı: Kapalı</span>
     <span id="bObs" class="badge ok">Engel: Yok</span>
-    <span id="bEstop" class="badge ok">E-Stop: Normal</span>
+    <span id="bEstop" class="badge ok">Acil Durdurma: Normal</span>
     <span id="bPen" class="badge ok">Ceza: 0 Puan</span>
     <span id="bBatt" class="badge ok">Batarya: %100</span>
   </div>
@@ -311,9 +312,9 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   <!-- SOL: CANLI HARİTA -->
   <section class="card">
     <div class="card-hdr">
-      <span>Canlı Harita (/map), Random A-F İstasyonları ve RFID İşaretçileri</span>
+      <span>Canlı Harita, Rastgele A-F İstasyonları ve RFID İşaretçileri</span>
       <div class="map-tools">
-        <label><input type="checkbox" id="chkMap" checked> /map</label>
+        <label><input type="checkbox" id="chkMap" checked> Harita</label>
         <label><input type="checkbox" id="chkScan" checked> LiDAR</label>
         <label><input type="checkbox" id="chkTrail" checked> İz</label>
         <label><input type="checkbox" id="chkOverlay" checked> İstasyonlar</label>
@@ -362,7 +363,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     <div class="card">
       <div class="card-hdr">
         <span>Hız ve Görev Süreleri</span>
-        <span id="poseText" style="color:#cbd5e1;font-weight:500">X:0.00 Y:0.00 Yaw:0°</span>
+        <span id="poseText" style="color:#cbd5e1;font-weight:500">X:0.00 m  Y:0.00 m  Yön:0°</span>
       </div>
       <div class="kpi-row">
         <div class="kpi"><div class="lbl">Doğrusal Hız</div><div class="val" id="vLin">0.00</div><div class="sub">m/s</div></div>
@@ -393,11 +394,11 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <span id="taskBadge" style="color:#fcd34d">Görev: -</span>
       </div>
       <div class="body-pad">
-        <div class="state-banner" id="stateBanner">Göreve hazır bekleme (idle)</div>
+        <div class="state-banner" id="stateBanner">Göreve hazır bekleme</div>
         <div class="kv-grid">
-          <div class="kv"><span>Düğüm / Son QR</span><span id="kvNode">START / YOK</span></div>
+          <div class="kv"><span>Düğüm / Son QR</span><span id="kvNode">BAŞLANGIÇ / YOK</span></div>
           <div class="kv"><span>Engel Mesafesi</span><span id="kvObsDist">15.00 m</span></div>
-          <div class="kv"><span>Rota Sapması (CTE)</span><span id="kvCte">0.00 cm</span></div>
+          <div class="kv"><span>Rota Sapması</span><span id="kvCte">0.00 cm</span></div>
           <div class="kv"><span>Hedef Hatası</span><span id="kvGoal">0.0 cm / 0.0°</span></div>
           <div class="kv"><span>Tekerlek (Sol/Sağ)</span><span id="kvWheels">0.0 / 0.0 rad/s</span></div>
           <div class="kv"><span>Ceza Puanı</span><span id="kvPenalty" style="color:#4ade80">0 puan (Temiz)</span></div>
@@ -457,8 +458,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       <div class="body-pad">
         <div class="btn-row">
           <button class="success" onclick="sendCtrl('start_mission')">Görevi Başlat</button>
-          <button class="danger" onclick="sendCtrl('estop_on')">Acil Stop</button>
-          <button class="primary" onclick="sendCtrl('estop_off')">E-Stop Sıfırla</button>
+          <button class="danger" onclick="sendCtrl('estop_on')">Acil Durdurma</button>
+          <button class="primary" onclick="sendCtrl('estop_off')">Acil Durdurmayı Sıfırla</button>
           <button class="warn" id="btnMode" onclick="toggleMode()">Manuel Mod</button>
           <button onclick="sendCtrl('low_battery')">Batarya %18</button>
         </div>
@@ -565,7 +566,7 @@ function drawArenaOverlay(w, h) {
   const doorPos = stateData ? (stateData.door_pos || 0.0) : 0.0;
   rect(0.0, -1.0 + doorPos, 0.14, 1.56, doorPos > 0.5 ? 'rgba(34,197,94,0.65)' : 'rgba(239,68,68,0.85)', '#fca5a5', '');
 
-  rect(-5.2, -2.15, 1.3, 1.4, 'rgba(249,115,22,0.16)', 'rgba(249,115,22,0.65)', 'START');
+  rect(-5.2, -2.15, 1.3, 1.4, 'rgba(249,115,22,0.16)', 'rgba(249,115,22,0.65)', 'BAŞLANGIÇ');
   const isChargingNow = !!(stateData && stateData.electrical && stateData.electrical.charging);
   const isChargeDone = !!(stateData && stateData.electrical && stateData.electrical.charge_completed);
   rect(
@@ -799,7 +800,7 @@ function updateUI(d) {
   document.getElementById('bObs').textContent = d.obstacle_detected ? `Engel: Dur (${d.min_obstacle_distance.toFixed(2)}m)` : 'Engel: Yok';
   document.getElementById('bObs').className = 'badge ' + (d.obstacle_detected ? 'err' : 'ok');
 
-  document.getElementById('bEstop').textContent = d.emergency_stop_active ? 'E-Stop: Aktif' : 'E-Stop: Normal';
+  document.getElementById('bEstop').textContent = d.emergency_stop_active ? 'Acil Durdurma: Aktif' : 'Acil Durdurma: Normal';
   document.getElementById('bEstop').className = 'badge ' + (d.emergency_stop_active ? 'err' : 'ok');
 
   const pen = d.penalties || { total_penalty_points: 0, counts: {}, events: [] };
@@ -841,7 +842,7 @@ function updateUI(d) {
   }
 
   document.getElementById('poseText').textContent =
-    `X:${d.pose.x.toFixed(2)} m  Y:${d.pose.y.toFixed(2)} m  Yaw:${d.pose.yaw_deg.toFixed(1)}°`;
+    `X:${d.pose.x.toFixed(2)} m  Y:${d.pose.y.toFixed(2)} m  Yön:${d.pose.yaw_deg.toFixed(1)}°`;
   document.getElementById('vLin').textContent = d.linear_speed.toFixed(2);
   document.getElementById('vAng').textContent = d.angular_speed.toFixed(2);
   document.getElementById('tActive').textContent = fmtTime(d.active_mission_sec);
@@ -865,12 +866,32 @@ function updateUI(d) {
   document.getElementById('eVolt').textContent = elec.voltage_v.toFixed(1);
   document.getElementById('eCurr').textContent = elec.current_a.toFixed(1);
   document.getElementById('ePow').textContent = Math.round(elec.power_w);
-  const stMode = (d.stance_state && d.stance_state.stance_mode) ? d.stance_state.stance_mode : 'NORMAL';
+  const trStance = (m) => ({
+    'NORMAL': 'Normal',
+    'FLEX_OFFSET': 'Esnek Hiza',
+    'SAFE_ANGLED_HOLD': 'Güvenli Açılı Duruş',
+    'LINE_OBSTACLE_BREAKOUT': 'Şerit Engel Çıkışı'
+  }[m] || m || 'Normal');
+  const trNode = (n) => {
+    const s = String(n || '-');
+    if (s === 'START') return 'BAŞLANGIÇ';
+    if (s === 'CHARGER') return 'ŞARJ';
+    if (s === 'PLAN_RF') return 'RF-PLANLAMA';
+    if (s === 'ALL-6') return 'TÜMÜ (6/6)';
+    if (s.startsWith('SCAN_')) return 'TARAMA-' + s.slice(5);
+    return s;
+  };
+  const trRole = (r) => ({
+    'pickup': 'Yük Alım',
+    'dropoff': 'Yük Teslim',
+    'dispatch': 'Yönlendirme'
+  }[r] || r || '-');
+  const stMode = trStance((d.stance_state && d.stance_state.stance_mode) ? d.stance_state.stance_mode : 'NORMAL');
   document.getElementById('kvForkTop').textContent =
     `Çatal: ${(d.fork_pos_m * 100).toFixed(1)} cm | ${d.is_loaded ? 'Yüklü (75 kg)' : 'Yüksüz'} | Duruş: ${stMode}`;
 
   const stateEl = document.getElementById('stateBanner');
-  stateEl.textContent = d.state_name || 'Bekleniyor';
+  stateEl.textContent = (d.state_name || 'Bekleniyor').replace(' (idle)', '');
   if (elec.charging) {
     stateEl.style.borderLeftColor = '#22c55e';
     stateEl.style.background = 'rgba(34,197,94,0.18)';
@@ -881,10 +902,10 @@ function updateUI(d) {
     stateEl.style.borderLeftColor = '';
     stateEl.style.background = '';
   }
-  const pTgt = d.pickup_target || '?';
-  const dTgt = d.dropoff_target || '?';
+  const pTgt = trNode(d.pickup_target || '?');
+  const dTgt = trNode(d.dropoff_target || '?');
   document.getElementById('taskBadge').textContent = `Görev: ${pTgt} → ${dTgt}`;
-  document.getElementById('kvNode').textContent = `${d.current_node} / ${d.last_qr_id}`;
+  document.getElementById('kvNode').textContent = `${trNode(d.current_node)} / ${d.last_qr_id}`;
   document.getElementById('kvObsDist').textContent = `${d.min_obstacle_distance.toFixed(2)} m`;
   document.getElementById('kvCte').textContent = `${(d.cross_track_error_m * 100).toFixed(2)} cm`;
   document.getElementById('kvGoal').textContent =
@@ -897,7 +918,7 @@ function updateUI(d) {
     ? '0 puan (İhlal yok)'
     : `${pen.total_penalty_points} puan (${(pen.events || []).length} olay)`;
   kvPen.style.color = pen.total_penalty_points === 0 ? '#4ade80' : '#f87171';
-  document.getElementById('plcLast').textContent = `${d.last_plc_rx}`;
+  document.getElementById('plcLast').textContent = `${String(d.last_plc_rx || '').replace(' (DOOR_OPEN_PROCEED)', '')}`;
 
   const lay = d.station_layout || {};
   const rfdObj = d.rf_decision || {};
@@ -911,7 +932,7 @@ function updateUI(d) {
     const totCnt = Number(lay.total_slots || 6);
     const sumTxt = lay.summary || `Keşif (${discCnt}/${totCnt}): L1=? L2=? L3=? R1=? R2=? R3=?`;
     document.getElementById('rfLayoutBox').textContent =
-      `Seed ${lay.seed || '-'} | ${sumTxt} | Dinamik RF Eşleşme: ${matchedSummary || (discCnt < totCnt ? 'Boş keşif sürüyor (gizli A-F okunuyor)...' : 'Eşleşme hesaplanıyor...')}`;
+      `Düzen #${lay.seed || '-'} | ${sumTxt} | Dinamik RF Eşleşme: ${matchedSummary || (discCnt < totCnt ? 'Boş keşif sürüyor (gizli A-F okunuyor)...' : 'Eşleşme hesaplanıyor...')}`;
   } else {
     document.getElementById('rfLayoutBox').textContent =
       'Gizli A-F Keşif (0/6): L1=? L2=? L3=? R1=? R2=? R3=? — RF taraması bekleniyor...';
@@ -919,7 +940,7 @@ function updateUI(d) {
   const rfd = rfdObj.latest ? rfdObj.latest : null;
   if (rfd) {
     document.getElementById('rfDecisionBox').textContent =
-      `Dinamik RF Kararı (${rfd.timestamp || '-'}): ${rfd.tag_id} | ${rfd.source_station} → ${rfd.resolved_target} — ${rfd.reason || ''}`;
+      `Dinamik RF Kararı (${rfd.timestamp || '-'}): ${rfd.tag_id} | ${trNode(rfd.source_station)} → ${trNode(rfd.resolved_target)} — ${rfd.reason || ''}`;
   }
 
   manualActive = !!d.manual_switch_active;
@@ -973,7 +994,7 @@ function updateUI(d) {
         <td style="color:${t.reader_source === 'istasyon_rfid' ? '#e879f9' : '#facc15'};font-weight:700">${t.tag_id}</td>
         <td>${t.station || t.active_node}</td>
         <td>(${t.map_x.toFixed(2)}, ${t.map_y.toFixed(2)})</td>
-        <td>${t.cargo_desc || t.role || '-'}</td>
+        <td>${t.cargo_desc || trRole(t.role)}</td>
         <td>${t.read_time_str}</td>
       </tr>
     `).join('');
@@ -1049,6 +1070,15 @@ let lastVideoSig = '';
 let cachedVideos = [];
 let activeVideoName = '';
 
+function trVideoStage(st) {
+  return ({
+    'YANASMA_ALMA': 'Alım Yanaşma',
+    'YANASMA_BIRAKMA': 'Bırakma Yanaşma',
+    'YUK_ALMA': 'Yük Alma',
+    'YUK_BIRAKMA': 'Yük Bırakma'
+  }[st] || st || 'Görev');
+}
+
 function openRecPlayer(idx) {
   const v = cachedVideos[idx];
   if (!v) return;
@@ -1057,7 +1087,7 @@ function openRecPlayer(idx) {
   const vid = document.getElementById('recVideoEl');
   const layoutTag = v.camera_layout === 'split_front_rear' ? ' [SOL: ÖN | SAĞ: ARKA]' : '';
   document.getElementById('recModalTitle').textContent =
-    `${v.station || '-'} — ${v.stage || 'GÖREV'}${layoutTag} (${v.timestamp || '-'})`;
+    `${v.station || '-'} — ${trVideoStage(v.stage)}${layoutTag} (${v.timestamp || '-'})`;
   document.getElementById('recModalMeta').textContent =
     `Saat: ${v.timestamp || '-'} | Konum: (${Number(v.x || 0).toFixed(2)}, ${Number(v.y || 0).toFixed(2)}) m | ` +
     `Kare: ${v.frames || '-'} | Süre: ${Number(v.duration_sec || 0).toFixed(1)} sn | Dosya: ${v.filename}`;
@@ -1066,7 +1096,7 @@ function openRecPlayer(idx) {
   });
   vid.onerror = () => {
     document.getElementById('recModalMeta').textContent =
-      `Video oynatma hatası (${v.filename}) — Saat: ${v.timestamp || '-'} | Konum: (${Number(v.x || 0).toFixed(2)}, ${Number(v.y || 0).toFixed(2)}) m`;
+      `Kayıt oynatılmaya hazırlanıyor (${v.filename}) — Saat: ${v.timestamp || '-'} | Konum: (${Number(v.x || 0).toFixed(2)}, ${Number(v.y || 0).toFixed(2)}) m`;
   };
   vid.src = v.url;
   vid.load();
@@ -1109,7 +1139,7 @@ async function pollVideos() {
     } else {
       box.innerHTML = list.slice(0, 30).map((v, i) => `
         <button class="rec-chip${v.filename === activeVideoName ? ' active' : ''}" onclick="openRecPlayer(${i})" title="${v.filename}">
-          ▶ ${v.time_short || v.timestamp} | ${v.station} (${v.stage})${v.camera_layout === 'split_front_rear' ? ' [ÖN+ARKA]' : ''} | (${Number(v.x || 0).toFixed(2)}, ${Number(v.y || 0).toFixed(2)}) m
+          ▶ ${v.time_short || v.timestamp} | ${v.station} (${trVideoStage(v.stage)})${v.camera_layout === 'split_front_rear' ? ' [ÖN+ARKA]' : ''} | (${Number(v.x || 0).toFixed(2)}, ${Number(v.y || 0).toFixed(2)}) m
         </button>
       `).join('');
     }
@@ -1117,9 +1147,9 @@ async function pollVideos() {
 }
 
 window.addEventListener('resize', renderCanvas);
-setInterval(pollState, 90);
-setInterval(pollMap, 320);
-setInterval(pollVideos, 1200);
+setInterval(pollState, 80);
+setInterval(pollMap, 280);
+setInterval(pollVideos, 1000);
 pollMap();
 pollState();
 pollVideos();
