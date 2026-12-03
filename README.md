@@ -39,7 +39,7 @@ Bu depo, **TEKNOFEST 2026 Sanayide Robotik Uygulamalar Yarışması** kapsamınd
 
 | No | Diyagram Başlığı | Dosya Yolu | Kapsadığı Teknik Detaylar | Bağlantı |
 | :---: | :--- | :--- | :--- | :---: |
-| **1** | **ROS 2 Humble & Gazebo Fortress Sistem Mimarisi** | `docs/diyagramlar/ros2_sistem_mimarisi.png` | 8 paketli yapı, sensör köprüsü, tahrik/çatal kontrolü, RF/LiDAR/QR algılama, PLC, Canlı Panel (`:8085`) ve masaüstü başlatıcı | [Diyagramı Aç](./docs/diyagramlar/ros2_sistem_mimarisi.png) |
+| **1** | **ROS 2 Humble & Gazebo Fortress Sistem Mimarisi** | `docs/diyagramlar/ros2_sistem_mimarisi.png` | 7 paketli yapı, sensör köprüsü, tahrik/çatal kontrolü, RF/LiDAR/QR algılama, PLC, Canlı Panel (`:8085`) ve masaüstü başlatıcı | [Diyagramı Aç](./docs/diyagramlar/ros2_sistem_mimarisi.png) |
 | **2** | **`tf2` Koordinat Ağacı ve Merkezi Kamera Direği** | `docs/diyagramlar/tf2_agaci_ve_arac_geometrisi.png` | Harita-odometri-şasi koordinat ağacı, merkezi kamera çubuğu (86° ön / 93° arka), alt kamera ve 75 kg yük geometrisi | [Diyagramı Aç](./docs/diyagramlar/tf2_agaci_ve_arac_geometrisi.png) |
 | **3** | **Fabrika Parkuru (`14m x 9m`) ve Gizli A-F RF Haritası** | `docs/diyagramlar/fabrika_parkuru_ve_hibrit_navigasyon.png` | Başlangıç, şarj alanı, kavşaklar (`D1..D6`), QR noktaları (`q1..q9`), `L1..L3` / `R1..R3` gizli bölmeler, PLC kapı ve 5 aşamalı akış | [Diyagramı Aç](./docs/diyagramlar/fabrika_parkuru_ve_hibrit_navigasyon.png) |
 | **4** | **8-Durumlu (`a..h`) Durum Makinesi ve Güvenlik Kilitleri** | `docs/diyagramlar/durum_makinesi_ve_guvenlik_kilitleri.png` | 8 zorunlu durum, yüklü Acil Durdurma `0.00 cm` kilidi, `0.18 m` ön LiDAR + 15 sn yan dolaşma, mod anahtarı ve 10 sn / `<%20` şarj | [Diyagramı Aç](./docs/diyagramlar/durum_makinesi_ve_guvenlik_kilitleri.png) |
@@ -106,14 +106,13 @@ teknofest-2026-otonom-forklift/
 │   ├── run_all_tmux.sh                       # Çoklu terminal sıralı başlatma
 │   ├── verify_system.sh                      # Canlı düğüm, konu, servis ve durum doğrulaması
 │   └── organize_docs.sh                      # Doküman ve diyagram klasörleme yardımcısı
-└── src/                                      # ROS 2 Humble Paketleri (8 Paket)
+└── src/                                      # ROS 2 Humble Paketleri (7 Paket)
     ├── forklift_interfaces/                  # Özel mesaj ve servis tanımları (Durum, QR, RFID, PLC, Rota)
     ├── forklift_description/                 # Robot modeli, merkezi kamera direği, 75 kg çatal ve kontrolcü ayarları
     ├── forklift_gazebo/                      # Gazebo Fortress fabrika parkuru ve sensör köprüsü
     ├── forklift_perception/                  # QR/şerit algılama, 0.18 m LiDAR engel izleyici, RFID, canlı harita ve denetçi
     ├── forklift_control/                     # Hibrit görev makinesi, topoloji, geometri, rastgele düzen, PLC ve Türkçe Canlı Panel (:8085)
     ├── forklift_bringup/                     # Simülasyon, haritalama ve görev başlatıcıları ile parametre dosyaları
-    ├── ika_kontrol/                          # Yardımcı motor test düğümü ve test dünyası
     └── sanayi_load_sim/                      # 75 kg (50 kg yük + 25 kg platform) yük/platform modeli
 ```
 

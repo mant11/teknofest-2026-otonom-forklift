@@ -27,7 +27,7 @@ echo "======================================================================"
 echo "[3/3] Derlenen Paketler Doğrulanıyor..."
 echo "======================================================================"
 source "$WS_DIR/install/setup.bash"
-ros2 pkg list | grep -E "forklift_(interfaces|description|gazebo|perception|control|bringup)|ika_kontrol|sanayi_load_sim"
+ros2 pkg list | grep -E "forklift_(interfaces|description|gazebo|perception|control|bringup)|sanayi_load_sim"
 
 echo "======================================================================"
 echo "[BAŞARILI] Tüm ROS 2 paketleri derlendi."
